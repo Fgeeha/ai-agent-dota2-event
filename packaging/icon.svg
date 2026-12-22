@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <radialGradient id="night" cx="128" cy="130" r="150" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#7a35b8"/><stop offset="0.55" stop-color="#3a1766"/><stop offset="1" stop-color="#150a2b"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="256" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffe28a"/><stop offset="1" stop-color="#d08a1e"/>
+    </linearGradient>
+    <linearGradient id="red" x1="0" y1="50" x2="0" y2="220" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ff4668"/><stop offset="1" stop-color="#b3123f"/>
+    </linearGradient>
+    <linearGradient id="cream" x1="0" y1="50" x2="0" y2="220" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fff6dc"/><stop offset="1" stop-color="#e2c79c"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="128" cy="186" r="46" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1d6b3a"/><stop offset="1" stop-color="#0a0616"/>
+    </radialGradient>
+  </defs>
+  <rect x="6" y="6" width="244" height="244" rx="54" fill="url(#night)" stroke="url(#gold)" stroke-width="9"/>
+  <!-- walls -->
+  <path d="M50 132 H206 L214 218 H42 Z" fill="url(#cream)"/>
+  <path d="M50 132 H76 L71 218 H42 Z M180 132 H206 L214 218 H185 Z" fill="url(#red)"/>
+  <!-- entrance with the eyes -->
+  <path d="M128 134 C104 150 92 178 88 218 H168 C164 178 152 150 128 134 Z" fill="url(#glow)" stroke="url(#gold)" stroke-width="5"/>
+  <path d="M100 182 Q113 176 124 194 Q107 200 100 182 Z M156 182 Q143 176 132 194 Q149 200 156 182 Z" fill="#6dff8f"/>
+  <!-- roof -->
+  <path d="M128 56 Q96 104 30 128 H226 Q160 104 128 56 Z" fill="url(#cream)"/>
+  <path d="M128 56 Q96 104 30 128 H69 Q112 100 128 56 Z M128 56 Q118 100 108 128 H148 Q138 100 128 56 Z M128 56 Q160 104 226 128 H187 Q144 100 128 56 Z" fill="url(#red)"/>
+  <path d="M30 126 H226 V134 A19.6 17 0 0 1 186.800 134 A19.6 17 0 0 1 147.600 134 A19.6 17 0 0 1 108.400 134 A19.6 17 0 0 1 69.200 134 A19.6 17 0 0 1 30 134 Z" fill="url(#gold)"/>
+  <!-- flag -->
+  <path d="M128 60 V24" stroke="url(#gold)" stroke-width="6" stroke-linecap="round"/>
+  <path d="M130 24 L166 34 L130 46 Z" fill="#6dff8f"/>
+</svg>

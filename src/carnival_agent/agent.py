@@ -24,8 +24,13 @@ SYSTEM = """You read the player's screen in the Dota 2 event "Midway of Madness"
    - "antique": choosing an antique;
    - "shop": a shop selling items for gold;
    - "none": nothing to choose right now.
-3. Copy every offered card or item name exactly as printed (names are in English,
-   e.g. "FLIGHTLESS TACHI"). Ignore descriptions and prices.
+3. Copy names exactly as printed (names are in English, e.g. "FLIGHTLESS TACHI").
+   - souvenir and antique: put every offered card into cards.
+   - shop: leave cards empty. The shop has three columns, each titled with the item it builds
+     (the big caption above "ВСЕГО" / "TOTAL"). builds = those three titles, never the parts
+     listed under them. offers = every named item for sale below the headers and
+     on the right: price is what it costs now, old_price is the crossed-out number if there is
+     one. Skip items already owned.
 4. If the hero is null, identify it from the screen (portrait, hero name, hero-specific ability
    names on the cards) using list_heroes; otherwise leave hero empty.
 5. Call submit_screen exactly once. Do not write anything else."""
@@ -35,10 +40,18 @@ TOOLS = [
          {"type": "object", "properties": {}}),
     Tool("list_heroes", "English names of all heroes in the event.",
          {"type": "object", "properties": {}}),
+    # The shop fields are optional so that the card screens stay as short as before.
     Tool("submit_screen", "Final answer: what is on screen. Call once at the end.",
          {"type": "object",
           "properties": {"screen": {"type": "string", "enum": list(advisor.SCREENS)},
                          "cards": {"type": "array", "items": {"type": "string"}},
+                         "builds": {"type": "array", "items": {"type": "string"}},
+                         "offers": {"type": "array", "items": {
+                             "type": "object",
+                             "properties": {"name": {"type": "string"},
+                                            "old_price": {"type": ["integer", "null"]},
+                                            "price": {"type": ["integer", "null"]}},
+                             "required": ["name", "price"]}},
                          "hero": {"type": ["string", "null"]}},
           "required": ["screen", "cards"]}),
 ]
@@ -74,10 +87,25 @@ def run(provider, stats: Stats, catalog: Catalog, jpeg: bytes,
             screen = str(args.get("screen"))
             screen = screen if screen in advisor.SCREENS else "none"
             cards = [str(c) for c in args.get("cards") or []]
+            prices: dict[str, int | None] = {}
+            for o in args.get("offers") or []:
+                if isinstance(o, dict) and o.get("name"):
+                    # Local models may swap the current and the crossed-out price. The latter is
+                    # the regular one, so if "price" is the catalog cost, the other is current.
+                    price, old = (p if isinstance(p, int) else None
+                                  for p in (o.get("price"), o.get("old_price")))
+                    entry = catalog.resolve(str(o["name"]), "item")
+                    if old and entry and price == entry.cost:
+                        price = old
+                    prices[str(o["name"])] = price
+            if screen == "shop":
+                cards += [n for n in prices if n not in cards]
+            builds = [str(b) for b in args.get("builds") or []]
             hero = state.hero or catalog.resolve_hero(args.get("hero"))
             forced = build or (advisor.hero_build(stats, catalog, hero, state.items)
                                if hero and state.items else None)
-            rec.advice = advisor.evaluate(screen, cards, hero, forced, stats, catalog, state.gold)
+            rec.advice = advisor.evaluate(screen, cards, hero, forced, stats, catalog, state.gold,
+                                          builds, prices, state.items)
             return {"headline": tr(rec.advice.headline, "en")}, True
         return {"error": f"unknown tool {name}"}, False
 

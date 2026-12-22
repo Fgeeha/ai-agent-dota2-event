@@ -1,4 +1,4 @@
-<!-- MSI for CarnivalAgent.exe. Build: wix build packaging/CarnivalAgent.wxs -arch x64
+<!-- MSI for CarnivalAgent-X.Y.Z.exe, installed without the version in the name. Build: wix build packaging/CarnivalAgent.wxs -arch x64
      -d Version=X.Y.Z -bindpath dist -o dist/CarnivalAgent-X.Y.Z-x64.msi
      UpgradeCode must never change: MajorUpgrade uses it to replace older installs. -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
@@ -6,12 +6,16 @@
            UpgradeCode="79102297-2490-48C8-9368-E66A7781C5AB" Scope="perMachine">
     <MajorUpgrade DowngradeErrorMessage="A newer version of CarnivalAgent is already installed." />
     <MediaTemplate EmbedCab="yes" />
+    <!-- The id of a shortcut icon must end with the extension of its target. -->
+    <Icon Id="CarnivalAgent.exe" SourceFile="$(sys.SOURCEFILEDIR)..\src\carnival_agent\icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="CarnivalAgent.exe" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="CarnivalAgent">
         <Component>
-          <File Source="CarnivalAgent.exe" KeyPath="yes">
-            <Shortcut Name="CarnivalAgent" Directory="ProgramMenuFolder" Advertise="yes" />
+          <File Source="CarnivalAgent-$(var.Version).exe" Name="CarnivalAgent.exe" KeyPath="yes">
+            <Shortcut Name="CarnivalAgent" Directory="ProgramMenuFolder" Advertise="yes"
+                      Icon="CarnivalAgent.exe" />
           </File>
         </Component>
       </Directory>
