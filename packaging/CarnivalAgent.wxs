@@ -1,0 +1,21 @@
+<!-- MSI for CarnivalAgent.exe. Build: wix build packaging/CarnivalAgent.wxs -arch x64
+     -d Version=X.Y.Z -bindpath dist -o dist/CarnivalAgent-X.Y.Z-x64.msi
+     UpgradeCode must never change: MajorUpgrade uses it to replace older installs. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="CarnivalAgent" Manufacturer="Fgeeha" Version="$(var.Version)"
+           UpgradeCode="79102297-2490-48C8-9368-E66A7781C5AB" Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of CarnivalAgent is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="CarnivalAgent">
+        <Component>
+          <File Source="CarnivalAgent.exe" KeyPath="yes">
+            <Shortcut Name="CarnivalAgent" Directory="ProgramMenuFolder" Advertise="yes" />
+          </File>
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+  </Package>
+</Wix>
