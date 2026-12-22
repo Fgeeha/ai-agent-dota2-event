@@ -32,7 +32,7 @@ IconFile = Callable[[str | None], Path | None]
 def icon_paths(a: Advice, c: Catalog) -> list[str | None]:
     """Dataset paths of every icon render() can show for this advice."""
     ids = [o.id for o in a.options] + [a.hero_id or ""]
-    ids += a.buy
+    ids += (*a.buy, *a.save_for)
     ids += [c.ability_id(a.hero_id, n) for n in (a.ultimate, *a.skills)]
     return [c.icons.get(i) for i in ids]
 
@@ -135,5 +135,7 @@ def render(a: Advice, c: Catalog, lang: str, icon: IconFile = lambda _: None) ->
                            for n, mark, color in order]))
     if a.save_for:
         parts.append(section(t("save_for")))
-        parts.append(f"<div>{esc(' · '.join(a.save_for))}</div>")
+        parts.append(grid([(img(e.id, 34), f"{esc(e.name)}<br>"
+                            f"<span style='color:{OKAY}'>{e.cost:,}</span>")
+                           for e in (c.entries[i] for i in a.save_for)]))
     return "".join(parts)

@@ -20,6 +20,8 @@ PEER_COST = 1.4  # items within this cost factor are compared with each other
 AUGMENT_SURCHARGE = 1000  # an item sold with an augment socketed costs up to this much more
 GOLD_PER_POINT = 300  # how much longer a build may take for one more point of winrate
 WEAK = -3.0  # points of winrate below same-cost items: not worth building
+SAVE_GOLD = 800  # about one early round of income: an item this close is worth waiting for...
+SAVE_POINTS = 5.0  # ...if its winrate is this much better than what the gold buys now
 
 
 @dataclass(frozen=True)
@@ -40,7 +42,7 @@ class Advice:
     build: str
     headline: Msg
     options: tuple[Option, ...] = ()
-    save_for: tuple[str, ...] = ()
+    save_for: tuple[str, ...] = ()  # item ids
     skills: tuple[str, ...] = ()  # basic abilities, the one to max first goes first
     ultimate: str = ""
     buy: tuple[str, ...] = ()  # shop: ids on sale worth buying right now
@@ -191,7 +193,9 @@ def _shop(names: list[str], builds: list[str], prices: dict[str, int | None], he
     def to_build(e: Entry, owned: tuple[str, ...]) -> tuple[int, list[str]]:
         cost, need, _ = _missing(e, owned, catalog)
         cost += sum(on_sale[p] - catalog.entries[p].cost for p in need if p in on_sale)
-        return min(cost, on_sale.get(e.id, cost)), need
+        if on_sale.get(e.id, cost + 1) <= cost:
+            return on_sale[e.id], []  # sold whole for less: its parts would be wasted gold
+        return cost, need
 
     ranked = []  # (entry, option, gold needed, missing parts)
     for e in items.values():
@@ -212,6 +216,15 @@ def _shop(names: list[str], builds: list[str], prices: dict[str, int | None], he
     good = [x for x in ranked if x[1].fit >= 0 and x[1].score > WEAK]
     ready = [x for x in good if gold is None or x[2] <= gold]
     pick = max(ready, key=lambda x: x[1].score) if ready else None
+    # A much better item just out of reach: anything bought now, even parts, only delays it.
+    near = [x for x in good if gold is not None and gold < x[2] <= gold + SAVE_GOLD
+            and x[1].score >= 0]
+    want = max(near, key=lambda x: x[1].score) if near else None
+    if want and pick and want[1].score < pick[1].score + SAVE_POINTS:
+        want = None
+    if want:  # a finished part of it is no delay: it gives its own strength until then
+        pick = max((x for x in ready if x[0].id in want[3]), key=lambda x: x[1].score,
+                   default=None)
     left = None if gold is None else gold - (pick[2] if pick else 0)
     owned = inventory
     if pick:  # the purchase may be a part of the next item, and may use up owned parts
@@ -221,11 +234,20 @@ def _shop(names: list[str], builds: list[str], prices: dict[str, int | None], he
     # costs only a little more.
     later = sorted(((e, o, *to_build(e, owned)) for e, o, _, _ in
                     (x for x in good if x is not pick)),
-                   key=lambda x: x[2] - GOLD_PER_POINT * x[1].score)
+                   key=lambda x: (want is None or x[0] is not want[0],
+                                  x[2] - GOLD_PER_POINT * x[1].score))
+    # Parts tie the gold up, so never start an item that is worse than its peers. One that is
+    # already half built is worth finishing, and one within reach is worth waiting for.
+    reach = left or 0
+    startable = [x for x in later
+                 if x[1].score >= 0 or x[2] <= reach or x[2] <= x[0].cost / 2]
+    later = [x for x in later if x in startable or x[2] <= reach + SAVE_GOLD]
     parts: list[Entry] = []
     goal = None
     if left is not None:
-        for x in later:
+        for x in startable:
+            if want and x[0] is not want[0]:
+                break
             rest, chosen = left, []
             if on_sale.get(x[0].id, left + 1) <= left:
                 goal = x[0]  # sold whole and affordable: no need to collect its parts
@@ -237,8 +259,10 @@ def _shop(names: list[str], builds: list[str], prices: dict[str, int | None], he
             if chosen or x[2] <= left:
                 parts, goal = chosen, x[0]
                 break
+            if x is later[0] and x[2] <= min(x[0].cost / 2, left + SAVE_GOLD):
+                break  # nearly finished: don't spend its gold on parts of something else
     parts_text = ", ".join(p.name for p in parts)
-    targets = tuple(f"{e.name} ({e.cost:,})" for e, _ in
+    targets = tuple(e.id for e, _ in
                     _save_targets(hero, build, set(items), stats, catalog))
     plan = None
     if pick:
@@ -284,7 +308,7 @@ def overview(hero: str | None, build: str, stats: Stats, catalog: Catalog) -> Ad
     targets = _save_targets(hero, build, set(), stats, catalog)
     return _with_skills(
         Advice("none", hero, build, Msg("overview", (hname, Msg(build))), tuple(opts),
-               tuple(f"{e.name} ({e.cost:,})" for e, _ in targets)), catalog)
+               tuple(e.id for e, _ in targets)), catalog)
 
 
 def evaluate(screen: str, names: list[str], hero: str | None, build: str | None,
@@ -322,7 +346,7 @@ def evaluate(screen: str, names: list[str], hero: str | None, build: str | None,
     headline, save_for = Msg("take", (best.name,)), tuple[str, ...]()
     if screen == "shop" and hero:
         targets = _save_targets(hero, build, {e.id for _, e in found if e}, stats, catalog)
-        save_for = tuple(f"{e.name} ({e.cost:,})" for e, _ in targets)
+        save_for = tuple(e.id for e, _ in targets)
         if targets and (best.fit < 0 or best.score < targets[-1][1]):
             headline = Msg("save", (targets[0][0].name,))
             marked = tuple(replace(o, best=False) for o in marked)

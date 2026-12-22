@@ -102,6 +102,68 @@ def test_shop_starts_a_build_when_nothing_is_affordable():
     assert ru(_shop(50).headline).startswith("Ничего не покупай — копи на")
 
 
+def _legion_shop(gold, limited=("Aghanim's Shard",)):
+    """A real shop: the Shard is 168 gold away, Ring of Health is affordable."""
+    prices = {"Chainmail": 500, "Blades of Attack": 700, "Eaglesong": 2800,
+              "Talisman of Evasion": 1300, "Quarterstaff": 720, "Vitality Booster": 1250,
+              "Ring of Health": 700, "Aghanim's Shard": 1120}
+    names = [n for n in prices if n != "Aghanim's Shard" or n in limited]
+    stats, cat = _data()
+    return advisor.evaluate("shop", names, "npc_dota_hero_legion_commander", PHYS, stats, cat,
+                            gold, ["Phase Boots", "Butterfly", "Vanguard"], prices,
+                            ("item_boots",))
+
+
+def test_shop_saves_for_a_much_better_item_nearby():
+    a = _legion_shop(952)
+    assert ru(a.headline) == "Ничего не покупай — копи на Aghanim's Shard"
+    assert a.buy == () and a.plan is None
+    assert ru(_legion_shop(1120).headline) == "Купи: Aghanim's Shard"
+
+
+def test_shop_does_not_start_an_item_worse_than_its_peers():
+    a = _legion_shop(952, limited=())
+    assert "item_ring_of_health" not in a.buy
+    assert a.headline.key == "skip_shop"
+
+
+def test_shop_finishes_a_half_built_item_first():
+    # A real shop: one Mithril Hammer is missing for Desolator, Satanic is 3,234 gold away.
+    prices = {"Mithril Hammer": 1600, "Buckler": 675, "Ring of Basilius": 675,
+              "Blades of Attack": 450, "Reaver": 2800, "Claymore": 1350, "Moon Shard": 3200}
+    stats, cat = _data()
+    owned = ("item_boots", "item_lifesteal", "item_blight_stone", "item_mithril_hammer")
+    assert set(owned) <= set(cat.entries)
+    for gold in (916, 1400):  # 1,400 would buy Claymore for Satanic
+        a = advisor.evaluate("shop", list(prices), "npc_dota_hero_legion_commander", PHYS, stats,
+                             cat, gold, ["Desolator", "Vladmir's Offering", "Satanic"], prices,
+                             owned)
+        assert ru(a.headline) == "Ничего не покупай — копи на Desolator" and not a.buy
+
+
+LEGION = "npc_dota_hero_legion_commander"
+
+
+def test_parts_are_not_bought_for_an_item_sold_whole_for_less():
+    stats, cat = _data()
+    prices = {"Ristul's Devotion": 2470, "Vladmir's Offering": 2200, "Bracer": 505}
+    a = advisor.evaluate("shop", list(prices), ARC, None, stats, cat, 2350, [], prices)
+    assert a.headline.key != "start" and "item_vladmir" not in a.buy
+
+
+def test_affordable_part_of_the_item_to_save_for_is_bought():
+    stats, cat = _data()
+    a = advisor.evaluate("shop", [], LEGION, PHYS, stats, cat, 3800, ["Sange and Yasha", "Yasha"])
+    assert ru(a.headline) == "Купи: Yasha"
+
+
+def test_item_a_few_gold_short_is_not_called_worthless():
+    stats, cat = _data()
+    for gold, want in ((1990, "Ничего не покупай — копи на Yasha"), (2000, "Купи: Yasha")):
+        a = advisor.evaluate("shop", [], LEGION, PHYS, stats, cat, gold, ["Yasha"])
+        assert ru(a.headline) == want
+
+
 def test_plan_counts_the_headline_purchase_as_owned():
     stats, cat = _data()
     a = advisor.evaluate("shop", ["Vanguard"], VENO, None, stats, cat, 3500, ["Crimson Guard"])
@@ -197,6 +259,16 @@ def test_view_shows_verdict_and_skills():
     assert "БЕРИ" in text and "Flightless Tachi" in text and "Spark Wraith" in text
     evil = advisor.evaluate("souvenir", [*SCREEN, "<img src=x>"], ARC, None, stats, cat)
     assert "<img src=x>" not in view.render(evil, cat, "ru")  # names from the screen are escaped
+
+
+def test_save_targets_have_icons():
+    stats, cat = _data()
+    a = advisor.evaluate("none", [], ARC, None, stats, cat)
+    cat.icons = {i: f"icons/items/{i}.png" for i in a.save_for}
+    assert a.save_for and set(cat.icons.values()) <= set(view.icon_paths(a, cat))
+    text = view.render(a, cat, "ru", lambda p: Path(p) if p else None)
+    for i in a.save_for:
+        assert f"{i}.png" in text and f"{cat.entries[i].cost:,}" in text
 
 
 def test_icon_path_with_an_apostrophe():

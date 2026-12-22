@@ -22,8 +22,9 @@ SYSTEM = """You read the player's screen in the Dota 2 event "Midway of Madness"
 2. Decide which screen is shown:
    - "souvenir": free souvenir reward cards ("Выберите бесплатный сувенир" / "Choose a souvenir");
    - "antique": choosing an antique;
-   - "shop": a shop selling items for gold;
-   - "none": nothing to choose right now.
+   - "shop": a big wooden panel with item columns and gold prices ("ЛАВКА" sign, "ВСЕГО" /
+     "TOTAL" under each title). It is a shop even if nothing is affordable or some items are dimmed;
+   - "none": no cards and no shop panel, only the game world.
 3. Copy names exactly as printed (names are in English, e.g. "FLIGHTLESS TACHI").
    - souvenir and antique: put every offered card into cards.
    - shop: leave cards empty. The shop has three columns, each titled with the item it builds
@@ -98,6 +99,11 @@ def run(provider, stats: Stats, catalog: Catalog, jpeg: bytes,
                     if old and entry and price == entry.cost:
                         price = old
                     prices[str(o["name"])] = price
+            if screen in ("souvenir", "antique"):
+                # Small models mix these two up; the catalog knows what the cards are.
+                kinds = {e.kind for c in cards if (e := catalog.resolve(c, screen))}
+                if screen not in kinds and len(kinds & {"souvenir", "antique"}) == 1:
+                    screen = (kinds & {"souvenir", "antique"}).pop()
             if screen == "shop":
                 cards += [n for n in prices if n not in cards]
             builds = [str(b) for b in args.get("builds") or []]
