@@ -7,7 +7,7 @@ from PySide6.QtCore import QSettings
 
 logger = logging.getLogger(__name__)
 
-DEFAULTS = {"scan": "F9", "mode": "F8"}  # action -> Qt portable key sequence
+DEFAULTS = {"scan": "F7", "mode": "F8"}  # action -> Qt portable key sequence
 LABELS = {"scan": "Подсказка по экрану", "mode": "Оверлей ⇄ панель"}
 
 _MODIFIERS = {"ctrl": "<ctrl>", "shift": "<shift>", "alt": "<alt>", "meta": "<cmd>"}
@@ -21,7 +21,7 @@ _KEYS = {
 
 
 def to_pynput(seq: str) -> str:
-    """Qt portable text ("Ctrl+Shift+F9") -> pynput hotkey ("<ctrl>+<shift>+<f9>").
+    """Qt portable text ("Ctrl+Shift+F7") -> pynput hotkey ("<ctrl>+<shift>+<f7>").
 
     Raises ValueError for empty sequences, modifier-only ones and unknown keys.
     """

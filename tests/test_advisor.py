@@ -4,7 +4,7 @@ import json
 import urllib.request
 from pathlib import Path
 
-from carnival_agent import advisor, catalog
+from carnival_agent import advisor, catalog, icons, view
 from carnival_agent.catalog import MAGIC, PHYS
 from carnival_agent.i18n import Msg, tr
 from carnival_agent.stats import Stats
@@ -57,20 +57,110 @@ def test_souvenir_choice_depends_on_build():
     assert phys.hero_id == ARC and phys.build == PHYS
     assert ru(phys.headline) == "Бери: Flightless Tachi"
     assert [o.name for o in phys.options if o.best] == ["Flightless Tachi"]
+    assert phys.card == (0, 3)
     magic = advisor.evaluate("souvenir", SCREEN, None, MAGIC, stats, cat)
     assert ru(magic.headline) == "Бери: Flux Capacitor"
 
 
-def test_shop_buy_or_save():
+def test_neutral_inventory_does_not_hide_the_hero_build():
     stats, cat = _data()
-    save = advisor.evaluate("shop", ["Desolator", "Octarine Core", "Bracer"], ARC, None,
-                            stats, cat, gold=3000)
-    assert ru(save.headline).startswith("Ничего не покупай — копи на")
-    assert not any(o.best for o in save.options) and len(save.save_for) == 3
-    assert any("не хватает 2,100 золота" in map(ru, o.notes) for o in save.options)
-    buy = advisor.evaluate("shop", ["Desolator", "Satanic"], ARC, None, stats, cat)
-    assert ru(buy.headline) == "Купи: Satanic"
-    assert "Satanic" not in " ".join(buy.save_for)  # never "save for" what is on sale now
+    assert advisor.hero_build(stats, cat, VENO, ("item_boots",)) == MAGIC
+    parts = ("item_boots", "item_chainmail", "item_blades_of_attack")
+    assert advisor.hero_build(stats, cat, VENO, parts) == MAGIC
+    assert advisor.hero_build(stats, cat, VENO, ("item_desolator",)) == PHYS
+
+
+# The shop from a real match: three items to assemble, their parts and a limited offer.
+SHOP = {"Circlet": 155, "Gauntlets of Strength": 140, "Chainmail": 600, "Blades of Attack": 450,
+        "Buckler": 425, "Hyperstone": 2250, "Platemail": 1400, "Falcon Blade": 900}
+BUILDS = ["Bracer", "Phase Boots", "Assault Cuirass"]
+
+
+def _shop(gold, inventory=("item_boots",)):
+    stats, cat = _data()
+    return advisor.evaluate("shop", list(SHOP), ARC, PHYS, stats, cat, gold, BUILDS, SHOP,
+                            inventory)
+
+
+def test_shop_rates_finished_items_not_parts():
+    a = _shop(945)
+    assert {o.name for o in a.options} == {*BUILDS, "Falcon Blade"}
+    notes = {o.name: [ru(n) for n in o.notes] for o in a.options}
+    # Boots are owned, Chainmail has a surcharge; the totals match the ones the game shows.
+    assert "собрать: 1,050" in notes["Phase Boots"]
+    assert "не хватает 105 золота" in notes["Phase Boots"]
+    assert "собрать: 5,375" in notes["Assault Cuirass"]
+    assert "собрать: 900" in notes["Falcon Blade"]
+    best = [o.name for o in a.options if o.best]
+    assert best in (["Bracer"], ["Falcon Blade"]) and ru(a.headline) == f"Купи: {best[0]}"
+
+
+def test_shop_starts_a_build_when_nothing_is_affordable():
+    a = _shop(300)
+    assert ru(a.headline) == "Начни собирать Bracer: Circlet, Gauntlets of Strength"
+    assert a.buy == ("item_circlet", "item_gauntlets")
+    assert ru(_shop(50).headline).startswith("Ничего не покупай — копи на")
+
+
+def test_plan_counts_the_headline_purchase_as_owned():
+    stats, cat = _data()
+    a = advisor.evaluate("shop", ["Vanguard"], VENO, None, stats, cat, 3500, ["Crimson Guard"])
+    assert ru(a.headline) == "Купи: Vanguard"
+    assert a.plan is None or a.plan.key == "then_item" or "Vanguard" not in a.plan.args[1]
+
+
+def test_second_item_sold_whole_is_highlighted_too():
+    stats, cat = _data()
+    a = advisor.evaluate("shop", ["Aghanim's Shard", "Bracer"], ARC, PHYS, stats, cat, 5000)
+    assert a.plan.key == "then_item"
+    assert set(a.buy) == {"item_aghanims_shard", "item_bracer"}
+
+
+def test_shard_has_stats_and_augmented_parts_keep_their_price():
+    # From a real match: Gloves of Haste cost 450, or 950 with an augment inside.
+    prices = {"Helm of Iron Will": 975, "Gloves of Haste": 950}
+    stats, cat = _data()
+    a = advisor.evaluate("shop", list(prices), ARC, None, stats, cat, 1168,
+                         ["Aghanim's Shard", "Armlet of Mordiggian"], prices,
+                         ("item_blades_of_attack",))
+    notes = {o.name: [ru(n) for n in o.notes] for o in a.options}
+    assert "собрать: 2,550" in notes["Armlet of Mordiggian"]
+    assert notes["Aghanim's Shard"][0].startswith("винрейт +")
+    assert "Aghanim's Shard" in ru(a.headline)
+
+
+def test_misread_price_is_ignored():
+    _, cat = _data()
+    hyperstone = cat.resolve("Hyperstone")
+    assert advisor._price(hyperstone, 125) == hyperstone.cost
+    assert advisor._price(hyperstone, 2250) == 2250
+
+
+def test_skill_order():
+    _, cat = _data()
+    order, ultimate = advisor.skill_order(VENO, MAGIC, cat)
+    assert order[0] == "Venomous Gale" and ultimate == "Noxious Plague"
+    assert advisor.skill_order(VENO, PHYS, cat)[0][0] == "Plague Ward"
+    assert advisor.skill_order(None, MAGIC, cat) == ((), "")
+
+
+def test_shard_is_rated_once_by_its_real_games():
+    # Numbers of Invoker, the hero with the Shard in both places.
+    stats = Stats({"heroes": {"h": {
+        "sample_winrate": 37.17, "shard": {"games": 118101, "pickrate": 59.47, "winrate": 46.85},
+        "item_stats": [{"item_id": "item_aghanims_shard", "games": 201, "wins": 14,
+                        "winrate": 6.97, "pickrate": 0.1}]}}})
+    assert [r.games for r in stats.rank("h", source="item_stats")] == [118101]
+
+
+def test_two_forms_of_an_ability_are_one_skill():
+    axes = [{"id": f"troll_warlord_whirling_axes_{form}", "slot": slot, "name_en": form,
+             "max_level": 4, "cooldown": "9", "damage_type": "DAMAGE_TYPE_MAGICAL",
+             "stats": [{"is_damage": True, "value": value}]}
+            for form, slot, value in (("ranged", "Ability2", "60 / 120"),
+                                      ("melee", "Ability3", "75 / 210"))]
+    cat = catalog.Catalog({"heroes": [{"id": "h", "abilities": axes}]})
+    assert [(s.name, s.slot, s.gain) for s in cat.skills["h"]] == [("ranged", 2, 15.0)]
 
 
 def test_unknown_cards_and_overview():
@@ -99,3 +189,26 @@ def test_english_texts():
     assert [tr(n, "en") for n in a.options[0].notes] == [
         "made for Arc Warden", "boosts attacks — fits your build"]
     assert tr(Msg("winrate", (65.48, 49739)), "en") == "winrate 65.5% (49,739 games)"
+
+
+def test_view_shows_verdict_and_skills():
+    stats, cat = _data()
+    text = view.render(advisor.evaluate("souvenir", SCREEN, None, None, stats, cat), cat, "ru")
+    assert "БЕРИ" in text and "Flightless Tachi" in text and "Spark Wraith" in text
+    evil = advisor.evaluate("souvenir", [*SCREEN, "<img src=x>"], ARC, None, stats, cat)
+    assert "<img src=x>" not in view.render(evil, cat, "ru")  # names from the screen are escaped
+
+
+def test_icon_path_with_an_apostrophe():
+    stats, cat = _data()
+    cat.icons = {ARC: "icons/heroes/arc.webp"}
+    a = advisor.evaluate("souvenir", SCREEN, None, None, stats, cat)
+    text = view.render(a, cat, "ru", lambda p: Path("C:/Users/O'Neil/i.png") if p else None)
+    assert '<img src="C:/Users/O' in text and "<img src='" not in text
+
+
+def test_icon_paths_are_checked(tmp_path):
+    store = icons.Icons(tmp_path)
+    good = "icons/items/item_bracer.png"
+    assert store.missing([good, "../../evil.png", "icons/items/../x.png", None]) == [good]
+    assert store.missing([good]) == []  # not asked for again

@@ -86,6 +86,34 @@ def test_openai_compatible_agent_loop():
     assert state == {"hero": None, "gold": 900, "inventory": ["Desolator"]}
 
 
+def test_shop_offers_reach_the_advisor():
+    shop = {"screen": "shop", "cards": [], "builds": ["PHASE BOOTS"], "offers": [
+        {"name": "CHAINMAIL", "price": 500, "old_price": 600},
+        {"name": "BLADES OF ATTACK", "price": 450, "old_price": None}]}
+    srv = FakeServer([_openai_reply([("submit_screen", shop)])])
+    try:
+        rec = _run(OpenAICompatProvider(srv.url + "/v1", "m"),
+                   GameState(ARC, 945, ("item_boots",)))
+    finally:
+        srv.close()
+    notes = [tr(n, "ru") for n in rec.advice.options[0].notes]
+    assert "собрать: 1,050" in notes and "не хватает 105 золота" in notes
+
+
+def test_discounted_shard_is_bought():
+    # Verbatim model output from a real match: the Shard is a limited offer at 1,120.
+    shop = {"screen": "shop", "cards": [], "builds": ["ARMLET OF MORDIGGIAN", "BLACK KING BAR"],
+            "offers": [{"name": "MITHRIL HAMMER", "price": 1600, "old_price": None},
+                       {"name": "AGHANIM'S SHARD", "price": 1120, "old_price": 1600}]}
+    srv = FakeServer([_openai_reply([("submit_screen", shop)])])
+    try:
+        rec = _run(OpenAICompatProvider(srv.url + "/v1", "m"), GameState(ARC, 2241, ()))
+    finally:
+        srv.close()
+    assert tr(rec.advice.headline, "ru") == "Купи: Aghanim's Shard"
+    assert "собрать: 1,120" in [tr(n, "ru") for n in rec.advice.options[0].notes]
+
+
 def test_openai_missing_model_is_readable():
     srv = FakeServer([])
     try:

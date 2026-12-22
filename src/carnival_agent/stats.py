@@ -76,7 +76,14 @@ class Stats:
             return []
         base = hero.get("sample_winrate", 0.0)
         rows = []
-        for r in hero.get(source, []):
+        entries = list(hero.get(source, []))
+        shard = hero.get("shard")
+        if source == "item_stats" and shard:  # consumed on use, so the wiki keeps it apart
+            # A row in the list itself counts only the few runs that ended with it unused.
+            entries = [r for r in entries if r["item_id"] != "item_aghanims_shard"]
+            entries.append({"item_id": "item_aghanims_shard", **shard,
+                            "wins": shard["games"] * shard["winrate"] / 100})
+        for r in entries:
             if offered is not None and r["item_id"] not in offered:
                 continue
             score = (r["wins"] + PRIOR_GAMES * base / 100) / (r["games"] + PRIOR_GAMES) * 100

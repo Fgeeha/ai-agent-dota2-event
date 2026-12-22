@@ -1,13 +1,23 @@
 """Qt window: overlay over the game or a panel on a second monitor."""
 
-import html
+import ctypes
 import logging
+import sys
 import threading
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QLocale, QObject, QSettings, QStandardPaths, Qt, QTimer, Signal
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import (
+    QLocale,
+    QObject,
+    QRect,
+    QSettings,
+    QStandardPaths,
+    Qt,
+    QTimer,
+    Signal,
+)
+from PySide6.QtGui import QGuiApplication, QIcon, QImage
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -18,7 +28,23 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import advisor, agent, catalog, gsi, hotkeys, i18n, settings, stats, updater, vision
+from . import (
+    advisor,
+    agent,
+    catalog,
+    gsi,
+    highlight,
+    hotkeys,
+    i18n,
+    icons,
+    locate,
+    ollama,
+    settings,
+    stats,
+    updater,
+    view,
+    vision,
+)
 from .catalog import MAGIC, PHYS
 from .providers import AgentError
 
@@ -32,8 +58,9 @@ class Bus(QObject):
     scan = Signal()
     toggle = Signal()
     data_ready = Signal(object, object)
-    advice = Signal(object)
+    advice = Signal(object, object)  # result, the screenshot it was made from
     status = Signal(str)
+    icons_ready = Signal()
     update_found = Signal(object)
     quit = Signal()
 
@@ -43,40 +70,14 @@ def _background(fn, *args) -> None:
 
 
 BUILDS = [("build_auto", None), ("build_phys", PHYS), ("build_magic", MAGIC)]
-_TITLED = {"souvenir", "antique", "shop"}
+WATCH_MS = 1000  # how often the highlights are checked against the screen
+OVERLAY_WIDTH = 380
+OVERLAY_MARGIN = 20  # gap to the right edge of the game screen
+SHOP_HALF_WIDTH = 385 / 656  # of the screen height: the shop is centred and scales with it
+_MAX_SIZE = 16777215  # QWIDGETSIZE_MAX: lifts a fixed size
 _PANEL_STYLE = ("QWidget{background:#140f1f;color:#f3e9ff;font-size:14px}"
                 "QPushButton,QComboBox{background:#2a2140;border:1px solid #4a3d66;"
                 "padding:4px 8px}")
-
-
-def render(a: advisor.Advice, c: catalog.Catalog, lang: str) -> str:
-    """Advice as rich text: verdict first, then every option with its short reasons."""
-    esc = html.escape
-
-    def t(msg: i18n.Msg | str, *args: object) -> str:
-        return esc(i18n.tr(msg, lang, *args))
-
-    hero = c.hero_names.get(a.hero_id or "") or i18n.tr("hero_unknown", lang)
-    head = t("head", hero, i18n.Msg(a.build))
-    if a.screen in _TITLED:
-        head = f"{t('screen_' + a.screen)} — {head}"
-    parts = [f"<div style='color:#b9a7d6'>{head}</div>"] if a.hero_id or a.screen in _TITLED else []
-    parts.append(f"<div style='font-size:20px;font-weight:bold;color:#ffd36b'>"
-                 f"{t(a.headline)}</div>")
-    group = ""
-    for o in a.options:
-        if o.group and o.group != group:
-            group = o.group
-            parts.append(f"<div style='margin-top:8px;color:#b9a7d6'><b>{t(group)}</b></div>")
-        color = "#8dff8d" if o.best else "#ff9b9b" if o.fit < 0 else "#f3e9ff"
-        parts.append(f"<div style='margin-top:6px'><b style='color:{color}'>"
-                     f"{'★' if o.best else '•'} {esc(o.name)}</b><br>"
-                     f"<span style='color:#a99fbd'>{' · '.join(t(n) for n in o.notes)}"
-                     "</span></div>")
-    if a.save_for:
-        parts.append(f"<div style='margin-top:10px'><b>{t('save_for')}</b> "
-                     f"{esc(', '.join(a.save_for))}</div>")
-    return "".join(parts)
 
 
 class Window(QWidget):
@@ -87,8 +88,17 @@ class Window(QWidget):
         self.stats = stats.Stats({})
         self.catalog = catalog.Catalog({})
         self.game = gsi.GameState()
+        self.icons = icons.Icons(Path(QStandardPaths.writableLocation(
+            QStandardPaths.StandardLocation.AppDataLocation)))
         self.advice: advisor.Advice | None = None
         self.busy = False
+        self.highlight = highlight.Highlight()
+        self.ollama = ollama.Server()
+        self.shot: QImage | None = None  # the screen the current advice was made from
+        # What to buy or take: (place in screenshot pixels, label, its look when it was found)
+        self.targets: list[tuple[QRect, str, list[float], float]] = []
+        self.watch = QTimer(self)
+        self.watch.timeout.connect(self._update_highlight)
         self.pending_update: updater.Update | None = None
         self.dota_lang: str | None = None  # Steam language of Dota, found by _setup_gsi
         self.keys = dict(hotkeys.DEFAULTS)
@@ -138,12 +148,14 @@ class Window(QWidget):
         bus.toggle.connect(self.toggle_mode)
         bus.data_ready.connect(self.set_data)
         bus.advice.connect(self.on_advice)
-        bus.status.connect(self.status.setText)
+        bus.status.connect(self._set_status)
+        bus.icons_ready.connect(self.retranslate)
+        bus.icons_ready.connect(self._find_targets)
         bus.update_found.connect(self.on_update)
         self.apply_mode(self.settings.value("mode", self._default_mode()))
         self.apply_hotkeys(hotkeys.load(self.settings))
         self.retranslate()
-        self.body.setText(self.t("loading"))
+        self._set_body(self.t("loading"))
 
     @property
     def lang(self) -> str:
@@ -155,7 +167,7 @@ class Window(QWidget):
 
     def retranslate(self) -> None:
         """Re-apply every visible text in the current language (no new scan needed)."""
-        self.setWindowTitle(self.t("title"))
+        self.setWindowTitle(f'{self.t("title")} v{updater.current_version()}')
         self.cfg_btn.setText(self.t("settings_btn"))
         self.scan_btn.setText(self.t("ask_btn", self.keys["scan"]))
         self.mode_btn.setText(self.t("mode_btn", self.keys["mode"]))
@@ -166,7 +178,7 @@ class Window(QWidget):
         if self.pending_update:
             self.update_btn.setText(self.t("update_btn", self.pending_update.version))
         if self.advice:
-            self.body.setText(render(self.advice, self.catalog, self.lang))
+            self.show_advice(self.advice)
 
     def apply_hotkeys(self, keys: dict[str, str]) -> None:
         """(Re)start the global listener; called at startup and after the settings dialog."""
@@ -191,22 +203,24 @@ class Window(QWidget):
         self.mode = mode
         self.settings.setValue("mode", mode)
         self.hide()
+        # Start from a fresh native window: on Windows the panel's one, once turned into a
+        # translucent overlay, stays completely blank until the next mode switch.
+        self.destroy()
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, mode == "overlay")
         if mode == "overlay":
             # Click-through, always on top; Dota must run in borderless/windowed mode.
             self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
                                 | Qt.WindowType.WindowStaysOnTopHint
                                 | Qt.WindowType.WindowTransparentForInput)
-            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
             self.setStyleSheet("QWidget{background:rgba(15,10,25,190);color:#f3e9ff;"
                                "font-size:13px}")
             self.controls.hide()
             self.pickers.hide()
-            geo = self.game_screen().availableGeometry()
-            self.resize(380, 360)
-            self.move(geo.right() - 360, geo.top() + 80)
+            self._fit_overlay()
         else:
             self.setWindowFlags(Qt.WindowType.Window)
-            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
+            self.setMinimumSize(0, 0)
+            self.setMaximumSize(_MAX_SIZE, _MAX_SIZE)
             self.setStyleSheet(_PANEL_STYLE)
             self.controls.show()
             self.pickers.show()
@@ -215,6 +229,37 @@ class Window(QWidget):
             self.resize(480, 540)
             self.move(geo.left() + 40, geo.top() + 40)
         self.show()
+        if mode == "overlay":
+            self.watch.start(WATCH_MS)
+        else:
+            self.watch.stop()
+            self.highlight.show_marks([], QRect())
+
+    def _fit_overlay(self) -> None:
+        """Size the overlay to its text (it also shrinks back) and keep it on the screen."""
+        if self.mode != "overlay":
+            return
+        screen = self.game_screen()
+        geo = screen.availableGeometry()
+        # On 16:9 the usual width would cover the shop, so take only the room next to it.
+        size = screen.geometry()
+        room = int(size.width() / 2 - SHOP_HALF_WIDTH * size.height())
+        width, margin = OVERLAY_WIDTH, OVERLAY_MARGIN
+        if room < width + margin:
+            width, margin = max(300, room - 8), 4
+        layout = self.layout()
+        layout.activate()  # drop the size hints of the hidden panel controls
+        height = min(layout.totalHeightForWidth(width), geo.height() - 100)
+        self.setFixedSize(width, height)
+        self.move(geo.right() + 1 - width - margin, geo.top() + 80)
+
+    def _set_body(self, text: str) -> None:
+        self.body.setText(text)
+        self._fit_overlay()
+
+    def _set_status(self, text: str) -> None:
+        self.status.setText(text)
+        self._fit_overlay()
 
     def toggle_mode(self) -> None:
         self.apply_mode("panel" if self.mode == "overlay" else "overlay")
@@ -260,15 +305,79 @@ class Window(QWidget):
         if hero_changed or self.advice is None or self.advice.screen == "none":
             self.show_advice(advisor.overview(game.hero, self._current_build(),
                                               self.stats, self.catalog))
+            self.shot, self.targets = None, []  # the frames belonged to the replaced advice
 
     def show_advice(self, a: advisor.Advice) -> None:
         self.advice = a
-        self.body.setText(render(a, self.catalog, self.lang))
+        self._set_body(view.render(a, self.catalog, self.lang, self.icons.file))
+        missing = self.icons.missing(view.icon_paths(a, self.catalog))
+        if missing:  # shown without them now, drawn again once they arrive
+            _background(self._fetch_icons, missing)
+
+    def _fetch_icons(self, paths: list[str]) -> None:
+        """Worker thread."""
+        if self.icons.fetch(paths):
+            self.bus.icons_ready.emit()
+
+    # ---- highlights over the game (overlay mode) ----------------------------
+    def _find_targets(self) -> None:
+        """Places of the advised items or card on the screenshot the advice was made from."""
+        self.targets = []
+        a, img = self.advice, self.shot
+        if a is None or img is None:
+            return
+        places: list[tuple[QRect, str]] = []
+        if a.buy:
+            files = {i: self.icons.file(self.catalog.icons.get(i)) for i in a.buy}
+            found = locate.shop_items(img, {i: QImage(str(f)) for i, f in files.items() if f})
+            places = [(r, "act_buy") for r in found.values()]
+        elif a.card and (r := locate.reward_card(img, *a.card)):
+            places = [(r, "act_take")]
+        self.targets = [(r, key, locate.thumbnail(img, r), locate.brightness(img, r))
+                        for r, key in places]
+
+    def _skill_mark(self, img: QImage) -> tuple[QRect, str] | None:
+        """The ability to put the available point into, if there is one."""
+        a = self.advice
+        slots = locate.ability_slots(img) if a else None
+        if a is None or slots is None:
+            return None
+        if a.ultimate and locate.can_level(img, slots.ultimate):
+            return slots.ultimate, a.ultimate
+        places = {s.name: s.slot for s in self.catalog.skills.get(a.hero_id or "", ())}
+        for name in a.skills:
+            place = places.get(name, 0)
+            if 1 <= place <= len(slots.basic) and locate.can_level(img, slots.basic[place - 1]):
+                return slots.basic[place - 1], name
+        return None
+
+    def _update_highlight(self) -> None:
+        """Frames appear only while the thing they point at is really on the screen."""
+        if self.mode != "overlay":
+            return
+        screen = self.game_screen()
+        img = vision.capture(screen)
+        if img.isNull():
+            return
+        ratio = img.width() / screen.geometry().width()
+
+        def logical(r: QRect) -> QRect:
+            return QRect(round(r.x() / ratio), round(r.y() / ratio),
+                         round(r.width() / ratio), round(r.height() / ratio))
+
+        marks = [highlight.Mark(logical(r), self.t(key), highlight.BUY)
+                 for r, key, look, light in self.targets if locate.still_there(img, r, look, light)]
+        skill = self._skill_mark(img)
+        if skill:
+            marks.append(highlight.Mark(logical(skill[0]), f"{self.t('mark_level')}: {skill[1]}",
+                                        highlight.LEVEL))
+        self.highlight.show_marks(marks, screen.geometry())
 
     # ---- agent ----------------------------------------------------------
     def _open_settings(self) -> None:
         dlg = settings.SettingsDialog(settings.load_config(self.settings), self.keys,
-                                      str(self.settings.value("ui/lang", "auto")), self)
+                                      str(self.settings.value("ui/lang", "auto")), self,
+                                      self.ollama)
         if dlg.exec():
             settings.save_config(self.settings, dlg.config())
             hotkeys.save(self.settings, dlg.keys())
@@ -276,6 +385,21 @@ class Window(QWidget):
             self.apply_hotkeys(dlg.keys())
             self.retranslate()
             self.status.clear()  # the last status line was written in the old language
+            self.start_server()
+
+    def start_server(self) -> None:
+        """With the Ollama profile, have its server up before the first question."""
+        cfg = settings.load_config(self.settings)
+        if cfg.provider == "ollama":
+            _background(self._start_server, cfg.base_url)
+
+    def _start_server(self, base_url: str) -> None:
+        """Worker thread."""
+        try:
+            if self.ollama.ensure(base_url):
+                self.bus.status.emit(self.t("ollama_started"))
+        except AgentError as e:
+            self.bus.status.emit(self.t("error", e))
 
     def scan(self) -> None:
         if self.busy:
@@ -287,28 +411,36 @@ class Window(QWidget):
         was_overlay = self.mode == "overlay"
         if was_overlay:
             self.hide()
+            self.watch.stop()
+            self.highlight.show_marks([], QRect())
+        # Icons may arrive during the scan: the old advice must not be looked for on a new screen.
+        self.shot, self.targets = None, []
 
         def grab() -> None:
-            jpeg = vision.capture_jpeg(self.game_screen())
+            shot = vision.capture(self.game_screen())
+            jpeg = vision.to_jpeg(shot)
             if was_overlay:
                 self.show()
-            _background(self._run_agent, cfg, jpeg, self.stats, self.catalog, self.build)
+                self.watch.start(WATCH_MS)
+            _background(self._run_agent, cfg, jpeg, shot, self.stats, self.catalog, self.build)
 
         QTimer.singleShot(120, grab)
 
-    def _run_agent(self, cfg: settings.LLMConfig, jpeg: bytes, s: stats.Stats,
+    def _run_agent(self, cfg: settings.LLMConfig, jpeg: bytes, shot: QImage, s: stats.Stats,
                    c: catalog.Catalog, build: str | None) -> None:
         """Worker thread: talks to the model, reports back through signals only."""
         try:
+            if cfg.provider == "ollama":
+                self.ollama.ensure(cfg.base_url)
             provider = agent.make_provider(cfg.provider, cfg.base_url, cfg.model, cfg.api_key)
-            self.bus.advice.emit(agent.run(provider, s, c, jpeg, lambda: self.game, build))
+            self.bus.advice.emit(agent.run(provider, s, c, jpeg, lambda: self.game, build), shot)
         except AgentError as e:
-            self.bus.advice.emit(e)
+            self.bus.advice.emit(e, None)
         except Exception as e:  # thread boundary: never leave the UI stuck in "busy"
             logger.exception("Agent crashed")
-            self.bus.advice.emit(AgentError(f"внутренняя ошибка: {e}"))
+            self.bus.advice.emit(AgentError(f"внутренняя ошибка: {e}"), None)
 
-    def on_advice(self, result: agent.Recommendation | AgentError) -> None:
+    def on_advice(self, result: agent.Recommendation | AgentError, shot: QImage | None) -> None:
         self.busy = False
         if isinstance(result, AgentError):
             self.bus.status.emit(self.t("error", result))
@@ -323,7 +455,10 @@ class Window(QWidget):
             self.hero_box.blockSignals(True)
             self.hero_box.setCurrentIndex(max(idx, 0))
             self.hero_box.blockSignals(False)
+        self.shot = shot
         self.show_advice(a)
+        self._find_targets()
+        self._update_highlight()
         self.bus.status.emit(self.t("done", self.keys["scan"]))
 
     # ---- updates --------------------------------------------------------
@@ -377,18 +512,22 @@ def _check_update(bus: Bus) -> None:
 
 def run() -> int:
     logging.basicConfig(level=logging.INFO)
+    if sys.platform == "win32":  # otherwise the taskbar shows the icon of python.exe
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Fgeeha.CarnivalAgent")
     app = QApplication([])
+    app.setWindowIcon(QIcon(str(Path(__file__).with_name("icon.ico"))))
     app.setApplicationName("CarnivalAgent")
     app.setApplicationVersion(updater.current_version())
     bus = Bus()
     bus.quit.connect(app.quit)
     win = Window(bus)
-    win.setWindowTitle(f"{win.windowTitle()} v{app.applicationVersion()}")
     data_dir = Path(QStandardPaths.writableLocation(
         QStandardPaths.StandardLocation.AppDataLocation))
     _background(lambda: bus.data_ready.emit(stats.load(data_dir / "item_winrates.json"),
                                             catalog.load(data_dir / "catalog.json")))
     _background(_check_update, bus)
     _setup_gsi(bus, win)
+    app.aboutToQuit.connect(win.ollama.stop)
+    win.start_server()
     win.show()
     return app.exec()

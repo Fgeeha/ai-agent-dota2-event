@@ -8,7 +8,7 @@ import json
 import logging
 import re
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from difflib import get_close_matches
 from pathlib import Path
 
@@ -24,6 +24,7 @@ _NEUTRAL_GROUPS = {"defense", "support"}  # survival/utility: fits any build
 # ponytail: keyword heuristic for attack vs spell scaling; a hand-made tag table if it misfires.
 _PHYS_WORDS = re.compile(r"\b(attack\w*|critical|crit|evasion|lifesteal|physical)\b", re.I)
 _MAGIC_WORDS = re.compile(r"\b(spell\w*|abilit\w*|magic\w*|mana|cooldowns?|cast\w*)\b", re.I)
+_ANY_BUILD = {"item_aghanims_shard"}  # upgrades the hero's own ability, whatever the build
 _DEFENSIVE = re.compile(r"\b(magic|spell)\w*\s+(immun\w*|resist\w*|block\w*|shield\w*)", re.I)
 
 
@@ -36,6 +37,68 @@ class Entry:
     damage: str  # phys | magic | any
     core: frozenset[str] = frozenset()  # souvenirs: heroes it is built for
     flex: frozenset[str] = frozenset()  # souvenirs: heroes it also works on
+    recipes: tuple[tuple[str, ...], ...] = ()  # items: alternative component lists
+
+
+@dataclass(frozen=True)
+class Skill:
+    name: str
+    ultimate: bool
+    damage: str  # phys | magic | any (no damage of its own)
+    gain: float  # damage per second of cooldown added from the first to the last level
+    slot: int = 0  # 1-based place among the hero's abilities
+
+
+def _numbers(value: object) -> list[float]:
+    return [float(n) for n in re.findall(r"\d+(?:\.\d+)?", str(value or ""))]
+
+
+_NOT_LEVELLED = re.compile(r"NOT_LEARNABLE|HIDDEN")
+_PASSIVE_COOLDOWN = 2.0  # passives have none: assume they matter about once per attack or two
+
+
+def _skill(a: dict) -> Skill | None:
+    """A levelled ability, or None for innate, granted and helper ones."""
+    if (a.get("is_innate") or a.get("granted_by") or not a.get("name_en")
+            or (_NOT_LEVELLED.search(a.get("behavior") or "") and not a.get("max_level"))):
+        return None
+    cooldown = _numbers(a.get("cooldown")) or [_PASSIVE_COOLDOWN]
+    gain = 0.0
+    for s in a.get("stats") or []:
+        v = _numbers(s.get("value"))
+        if s.get("is_damage") and len(v) > 1 and "%" not in str(s.get("value")):
+            gain = max(gain, v[-1] / max(cooldown[-1], 1) - v[0] / max(cooldown[0], 1))
+    kind = a.get("damage_type") or ""
+    damage = PHYS if "PHYSICAL" in kind else MAGIC if "MAGICAL" in kind or "PURE" in kind else ANY
+    ultimate = a.get("slot") == "Ability6" or a.get("max_level") == 3
+    slot = int((_numbers(a.get("slot")) or [0])[0])
+    return Skill(a["name_en"], ultimate, damage, round(gain, 2), slot)
+
+
+# Other forms of an ability that is levelled together with them: form id -> main ability id.
+_SAME_SKILL = {
+    "kez_falcon_rush": "kez_echo_slash",
+    "kez_talon_toss": "kez_grappling_claw",
+    "kez_shodo_sai": "kez_kazurai_katana",
+    "kez_ravens_veil": "kez_raptor_dance",
+    "troll_warlord_whirling_axes_melee": "troll_warlord_whirling_axes_ranged",
+}
+
+
+def _skills(abilities: list[dict]) -> tuple[Skill, ...]:
+    """Levelled abilities of a hero; two forms of one ability take one point and one place."""
+    out: dict[str, Skill] = {}
+    for a in abilities:
+        s = _skill(a)
+        if s is None:
+            continue
+        key = str(a.get("id") or s.name)
+        main = out.get(_SAME_SKILL.get(key, ""))
+        if main is None:
+            out[key] = s
+        elif s.gain > main.gain:  # the stronger form decides how much the levels are worth
+            out[_SAME_SKILL[key]] = replace(main, damage=s.damage, gain=s.gain)
+    return tuple(out.values())
 
 
 def _norm(text: str) -> str:
@@ -65,6 +128,14 @@ class Catalog:
             h["id"]: {k: frozenset(v) for k, v in (h.get("pools") or {}).items()} for h in heroes}
         self.hero_abilities = {h["id"]: frozenset(a["name_en"] for a in h.get("abilities", [])
                                                   if a.get("name_en")) for h in heroes}
+        self.skills = {h["id"]: _skills(h.get("abilities", [])) for h in heroes}
+        self._ability_ids = {h["id"]: {a["name_en"]: a["id"] for a in h.get("abilities", [])
+                                       if a.get("name_en") and a.get("id")} for h in heroes}
+        # Entry, hero or ability id -> icon path on the wiki.
+        self.icons: dict[str, str] = {
+            i: path for kind in ("abilities", "heroes", "souvenirs", "items")
+            for i, path in ((data.get("icons") or {}).get(kind) or {}).items()
+            if isinstance(path, str)}
         abilities = frozenset().union(*self.hero_abilities.values())
         self.entries: dict[str, Entry] = {}
         for s in data.get("souvenirs", []):
@@ -77,7 +148,12 @@ class Catalog:
             group = i.get("shop_group") or ""
             text = (i.get("description_en") or "") + " " + " ".join(i.get("values") or {})
             self.entries[i["id"]] = Entry(i["id"], i["name_en"], kind, i.get("cost") or 0,
-                                          damage_kind(text, group))
+                                          ANY if i["id"] in _ANY_BUILD
+                                          else damage_kind(text, group),
+                                          recipes=tuple(tuple(v) for v in (
+                                              i.get("recipe") or {}).get("variants") or []))
+        self.components = frozenset(
+            p for e in self.entries.values() for recipe in e.recipes for p in recipe)
         self._by_name: dict[str, list[str]] = {}
         for e in self.entries.values():
             self._by_name.setdefault(_norm(e.name), []).append(e.id)
@@ -96,6 +172,9 @@ class Catalog:
         ids = self._by_name[key]
         preferred = [i for i in ids if self.entries[i].kind == kind]
         return self.entries[(preferred or ids)[0]]
+
+    def ability_id(self, hero: str | None, name: str) -> str:
+        return self._ability_ids.get(hero or "", {}).get(name, "")
 
     def resolve_hero(self, name: str | None) -> str | None:
         if not name:

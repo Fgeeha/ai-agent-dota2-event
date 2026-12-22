@@ -28,8 +28,8 @@ test: ## Запустить тесты
 check: lint test ## Линтер и тесты
 
 # ---- Сборка ----
-build: ## Собрать exe через PyInstaller (на Windows даёт CarnivalAgent.exe)
-	uv run pyinstaller --noconfirm --onefile --windowed --name CarnivalAgent --copy-metadata carnival-agent packaging/launcher.py
+build: ## Собрать exe через PyInstaller (на Windows даёт CarnivalAgent-X.Y.Z.exe)
+	uv run python packaging/build.py
 
 # ---- Обслуживание ----
 clean: ## Удалить артефакты сборки
