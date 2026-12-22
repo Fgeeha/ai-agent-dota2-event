@@ -101,6 +101,15 @@ def test_not_installed_and_remote(url, monkeypatch):
     assert ollama.Server().ensure("http://192.168.1.5:11434/v1") is False
 
 
+def test_old_default_model_is_kept_until_the_new_one_is_pulled():
+    cfg, old = settings.LLMConfig(), settings.OLD_DEFAULT_MODEL
+    assert settings.installed_model(cfg, [old]).model == old
+    assert settings.installed_model(cfg, [old, cfg.model]) == cfg
+    assert settings.installed_model(cfg, []) == cfg
+    mine = settings.LLMConfig(model="my-model")
+    assert settings.installed_model(mine, [old]) == mine
+
+
 def test_old_profile_becomes_ollama(tmp_path):
     qs = QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat)
     assert settings.load_config(qs).provider == "ollama"

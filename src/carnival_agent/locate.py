@@ -22,10 +22,14 @@ MATCH = 0.82  # correlation that counts as the same icon
 
 _CARDS = {3: ((-186, 7, 199), 182, 264)}  # number of rewards -> left edges, width, height
 _CARDS_Y = 183
+_HOVER = 2  # a card under the mouse grows by about this much on each side
+_TALL = 100  # a shop card with an augment inside is up to this high
 
-_SLOT, _SLOT_STEP = 30, 35.2
+# Ability icons as (size, step, gap from the left end of the health bar to the first one).
+# A hero with four abilities gets bigger icons than one with five or more.
+_FOUR, _MORE = (33.8, 40.0, 26.4), (29, 35.1, 26.7)
+_FOUR_BAR = 218  # a health bar shorter than this belongs to four abilities (210 against 226)
 _BAR_Y, _BAR_X = 621, (-200, 160)  # the health bar runs under the ability slots
-_BAR_PAD = 25  # from its left end to the first slot
 _SLOT_Y, _PLUS_Y, _PLUS_H = 574, 548, 20
 
 
@@ -86,7 +90,8 @@ def shop_items(img: QImage, icons: dict[str, QImage]) -> dict[str, QRect]:
     for dy in (4, 6, 8, 10):
         for dx in (9, 11, 13):
             look(x + dx, y + dy, rect(img, x, y, w, h))
-    return {i: r for i, (_, r) in best.items()}
+    offer = rect(img, x, y, w, h)
+    return {i: r if r == offer else _whole_card(img, r) for i, (_, r) in best.items()}
 
 
 def reward_card(img: QImage, index: int, count: int) -> QRect | None:
@@ -95,7 +100,25 @@ def reward_card(img: QImage, index: int, count: int) -> QRect | None:
     if layout is None or not 0 <= index < count:
         return None
     lefts, w, h = layout
-    return rect(img, lefts[index], _CARDS_Y, w, h)
+    return rect(img, lefts[index] - _HOVER, _CARDS_Y - _HOVER, w + 2 * _HOVER, h + 2 * _HOVER)
+
+
+def _whole_card(img: QImage, r: QRect) -> QRect:
+    """Stretch a shop card down to its golden bottom edge: an augment inside makes it taller."""
+    u = _unit(img)
+    xs = [r.left() + round(r.width() * k / 24) for k in range(3, 22)]
+    for y in range(r.top() + round((_CARD_H - 5) * u), r.top() + round(_TALL * u)):
+        if y >= img.height():
+            break
+        edge = 0
+        for x in xs:
+            c = img.pixelColor(x, y)
+            edge += c.red() > 85 and c.red() > 1.05 * c.green() and c.green() > 1.15 * c.blue()
+        if edge > 0.8 * len(xs):
+            if _CARD_H + 4 < (y - r.top()) / u < 2 * _CARD_H - 8:
+                return r  # too low for a plain card, too high for a tall one: the next card
+            return QRect(r.left(), r.top(), r.width(), y - r.top() + round(u))
+    return r
 
 
 def _filled(r: int, g: int, b: int) -> bool:
@@ -134,13 +157,14 @@ def ability_slots(img: QImage) -> Slots | None:
         return None
     u = _unit(img)
     left, width = bar[0], (bar[1] - bar[0]) / u
-    count = round((width - 2 * _BAR_PAD) / _SLOT_STEP)
-    if not 3 <= count <= 8:
+    size, step, pad = _FOUR if width < _FOUR_BAR else _MORE
+    count = 4 if width < _FOUR_BAR else round((width - 2 * pad) / step)
+    if width < 0.9 * _FOUR_BAR or count > 8:
         return None
 
     def slot(i: int) -> QRect:
-        return QRect(round(left + (_BAR_PAD + i * _SLOT_STEP) * u), round(_SLOT_Y * u),
-                     round(_SLOT * u), round(_SLOT * u))
+        return QRect(round(left + (pad + i * step) * u), round(_SLOT_Y * u),
+                     round(size * u), round(size * u))
 
     return Slots(tuple(slot(i) for i in range(3)), slot(count - 1))
 

@@ -100,6 +100,15 @@ def test_shop_offers_reach_the_advisor():
     assert "собрать: 1,050" in notes and "не хватает 105 золота" in notes
 
 
+def test_souvenirs_called_antiques_are_corrected():
+    srv = FakeServer([_openai_reply([("submit_screen", {**SUBMIT, "screen": "antique"})])])
+    try:
+        rec = _run(OpenAICompatProvider(srv.url + "/v1", "m"))
+    finally:
+        srv.close()
+    assert rec.advice.screen == "souvenir" and rec.advice.card
+
+
 def test_discounted_shard_is_bought():
     # Verbatim model output from a real match: the Shard is a limited offer at 1,120.
     shop = {"screen": "shop", "cards": [], "builds": ["ARMLET OF MORDIGGIAN", "BLACK KING BAR"],

@@ -63,8 +63,35 @@ def test_ability_slots_of_a_wounded_hero(screen, health):
     _draw(screen, -138, 616, 226, 18, "#222c14")
     _draw(screen, -138, 616, 226 * health, 18, "#50a030")
     slots = locate.ability_slots(screen)
-    want = locate.rect(screen, -138 + 25 + 4 * 35.2, 574, 30, 30)
+    want = locate.rect(screen, -138 + 26.7 + 4 * 35.1, 574, 29, 29)
     assert abs(slots.ultimate.left() - want.left()) <= 2
+
+
+def test_four_abilities_have_bigger_icons(screen):
+    # Legion Commander, measured at 3440x1440: Q starts at 1493 px, W at 1580, R at 1756.
+    _draw(screen, -130, 616, 210, 18, "#40a030")
+    slots = locate.ability_slots(screen)
+    u = screen.height() / 1440
+    for slot, x in zip((*slots.basic, slots.ultimate), (1493, 1580, 1668, 1756), strict=True):
+        assert abs(slot.left() - (screen.width() / 2 + (x - 1720) * u)) <= 3
+        assert abs(slot.width() - 74 * u) <= 2
+
+
+def test_card_with_an_augment_is_framed_whole(screen):
+    _draw(screen, 18, 222, 36, 26, AXE)
+    assert locate.shop_items(screen, {"axe": AXE})["axe"].height() <= 40 * screen.height() / 656
+    _draw(screen, 12, 308, 158, 1.5, "#9b8a6b")  # the golden bottom edge of a tall card
+    bottom = locate.shop_items(screen, {"axe": AXE})["axe"].bottom()
+    assert abs(bottom - 309 * screen.height() / 656) <= 3
+
+
+def test_frame_does_not_stretch_over_the_next_card(screen):
+    # The card's own bottom edge is not recognised; golden top and bottom of the next one are.
+    _draw(screen, 18, 222, 36, 26, AXE)
+    _draw(screen, 12, 262, 158, 1.5, "#9b8a6b")
+    _draw(screen, 12, 298, 158, 1.5, "#9b8a6b")
+    found = locate.shop_items(screen, {"axe": AXE})["axe"]
+    assert found.height() <= 40 * screen.height() / 656
 
 
 def test_highlight_disappears_with_its_target(screen):

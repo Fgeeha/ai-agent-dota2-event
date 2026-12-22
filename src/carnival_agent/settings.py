@@ -27,11 +27,14 @@ logger = logging.getLogger(__name__)
 PROVIDERS = {
     # 127.0.0.1, not localhost: on Windows that tries IPv6 first and loses 2 s per request.
     "ollama": ("Ollama (на Windows запускается автоматически)",
-               "http://127.0.0.1:11434/v1", "qwen3-vl:8b-instruct"),
+               "http://127.0.0.1:11434/v1", "qwen3-vl:4b-instruct"),
     "openai": ("LM Studio / llama.cpp / vLLM / OpenAI-совместимый API",
-               "http://127.0.0.1:1234/v1", "qwen3-vl:8b-instruct"),
+               "http://127.0.0.1:1234/v1", "qwen3-vl:4b-instruct"),
     "anthropic": ("Anthropic Claude (облако)", "", "claude-opus-5-5"),
 }
+
+
+OLD_DEFAULT_MODEL = "qwen3-vl:8b-instruct"  # up to 0.2.1
 
 
 @dataclass(frozen=True)
@@ -58,6 +61,14 @@ def load_config(qs: QSettings) -> LLMConfig:
     if cfg.provider == "anthropic" and not cfg.api_key:
         cfg = replace(cfg, api_key=os.environ.get("ANTHROPIC_API_KEY", ""))
     return cfg if cfg.provider in PROVIDERS else d
+
+
+def installed_model(cfg: LLMConfig, installed: list[str]) -> LLMConfig:
+    """Keep the old default model for those who have it but not the new one."""
+    if (cfg.model == PROVIDERS["ollama"][2] and cfg.model not in installed
+            and OLD_DEFAULT_MODEL in installed):
+        return replace(cfg, model=OLD_DEFAULT_MODEL)
+    return cfg
 
 
 def save_config(qs: QSettings, cfg: LLMConfig) -> None:

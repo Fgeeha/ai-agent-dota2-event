@@ -53,16 +53,16 @@ Data flows through these modules in `src/carnival_agent/`:
   - The user must add the `-gamestateintegration` launch option. Without GSI, the hero is taken from the screen or picked manually.
 - **`agent.py`** holds the prompt and 3 tools: `get_game_state`, `list_heroes` and `submit_screen(screen, cards, builds, offers, hero)` (`builds` and `offers` are for the shop).
   - The model only transcribes what is on screen; `submit_screen` hands it to `advisor.evaluate`.
-  - The catalog is deliberately kept out of the prompt, so local models stay fast (around 1 s warm on `qwen3-vl:8b-instruct`).
+  - The catalog is deliberately kept out of the prompt, so local models stay fast (warm `qwen3-vl:4b-instruct`: 1-2 s for cards, about 4 s for a shop).
 - **`providers.py`** runs the same agent loop (at most `MAX_STEPS=6`) over two wire formats:
   - `OpenAICompatProvider` uses plain urllib with `/v1/chat/completions`, a base64 `image_url` and `tools`. This covers Ollama, LM Studio, llama.cpp and vLLM.
   - `AnthropicProvider` uses `client.beta.messages.create` with `server-side-fallback-2026-07-01`. It passes the assistant content back verbatim and puts all tool_results in one user message.
   - All errors are mapped to `AgentError` with a user-facing Russian message.
-- **`settings.py`** stores the provider, URL, model and API key in `QSettings`. Profiles are `ollama`, `openai` (any other compatible server) and `anthropic`. The default is Ollama with `qwen3-vl:8b-instruct`, which supports both vision and tools; the non-thinking variant is used for latency. It also contains the settings dialog with a connection check.
+- **`settings.py`** stores the provider, URL, model and API key in `QSettings`. Profiles are `ollama`, `openai` (any other compatible server) and `anthropic`. The default is Ollama with `qwen3-vl:4b-instruct`, which supports both vision and tools and reads the real test screens as well as 8b (2b, `qwen3.5:2b` and LFM2.5-VL-3B do not); the non-thinking variant is used for latency. It also contains the settings dialog with a connection check.
 - **`ollama.py`** starts `ollama serve` (hidden, Windows only) when the `ollama` profile is active and nothing answers on its URL: at startup, after the settings dialog and before each scan. It stops only the server it started itself.
 - **`view.py`** renders `Advice` as Qt rich text (verdict card, icon rows). Only the QLabel HTML subset works; always escape names, they come from the screen.
 - **`icons.py`** downloads wiki icons on demand into the app data dir and validates the dataset paths.
-- **`locate.py`** finds shop rows (by icon), reward cards, ability slots and the "+" button on a screenshot, without the model. All constants are in 1/656 of the screen height from the centre, measured on a 3440x1440 screenshot; if Valve moves the UI, re-measure them there.
+- **`locate.py`** finds shop rows (by icon), reward cards, ability slots and the "+" button on a screenshot, without the model. All constants are in 1/656 of the screen height from the centre, measured on a 3440x1440 screenshot; if Valve moves the UI, re-measure them there. Heroes with four abilities have bigger, wider-spaced icons than heroes with five; six and more have not been measured.
 - **`highlight.py`** is the click-through window with frames over the game (overlay mode only). `Window._update_highlight()` runs every second and drops a frame once its target is gone. Nothing may be drawn over the "+" button or the item icons, because the next check reads them from the same screen.
 - **`vision.py`** only does screen capture (`QScreen.grabWindow` → JPEG with the longest side at most 1568).
 - **`updater.py`** checks the GitHub `releases/latest` tag against `importlib.metadata.version("carnival-agent")`. PyInstaller must keep `--copy-metadata carnival-agent`, otherwise the exe reports `0.0.0`. On Windows it downloads the `.msi` asset and runs `msiexec /passive`, after which the app quits.

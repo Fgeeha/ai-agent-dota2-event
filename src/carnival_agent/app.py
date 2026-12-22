@@ -432,6 +432,8 @@ class Window(QWidget):
         try:
             if cfg.provider == "ollama":
                 self.ollama.ensure(cfg.base_url)
+                probe = agent.make_provider(cfg.provider, cfg.base_url, cfg.model, cfg.api_key)
+                cfg = settings.installed_model(cfg, probe.list_models())
             provider = agent.make_provider(cfg.provider, cfg.base_url, cfg.model, cfg.api_key)
             self.bus.advice.emit(agent.run(provider, s, c, jpeg, lambda: self.game, build), shot)
         except AgentError as e:
