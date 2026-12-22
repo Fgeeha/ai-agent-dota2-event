@@ -1,6 +1,6 @@
 [project]
 name = "carnival-agent"
-version = "0.1.0"
+version = "0.1.1"
 description = "Помощник для ивента Dota 2 Dark Carnival: подсказки по реликвиям в оверлее"
 authors = [
     { name = "nkolesnikov", email = "33605615+Fgeeha@users.noreply.github.com" }
