@@ -62,14 +62,21 @@ class Stats:
         ids = {r["item_id"] for h in self._heroes.values() for r in h.get("top_relics", [])}
         return sorted(ids)
 
-    def rank(self, hero_id: str, offered: list[str] | None = None) -> list[RelicScore]:
-        """Relics for a hero, best first. `offered` limits the list to on-screen choices."""
+    def base_winrate(self, hero_id: str | None) -> float:
+        return float((self._heroes.get(hero_id or "") or {}).get("sample_winrate", 0.0))
+
+    def rank(self, hero_id: str, offered: list[str] | None = None,
+             source: str = "top_relics") -> list[RelicScore]:
+        """Items for a hero, best first. `offered` limits the list to on-screen choices.
+
+        source: "top_relics" (antiques only) or "item_stats" (every item the hero ended with).
+        """
         hero = self._heroes.get(hero_id)
         if not hero:
             return []
         base = hero.get("sample_winrate", 0.0)
         rows = []
-        for r in hero.get("top_relics", []):
+        for r in hero.get(source, []):
             if offered is not None and r["item_id"] not in offered:
                 continue
             score = (r["wins"] + PRIOR_GAMES * base / 100) / (r["games"] + PRIOR_GAMES) * 100

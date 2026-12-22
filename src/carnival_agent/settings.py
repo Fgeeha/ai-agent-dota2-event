@@ -1,19 +1,22 @@
-"""Model settings: provider, server URL, model name, API key."""
+"""Settings: model provider, server URL, model name, API key and the hotkeys."""
 
 import os
 from dataclasses import dataclass, replace
 
 from PySide6.QtCore import QSettings
+from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QKeySequenceEdit,
     QLabel,
     QLineEdit,
     QPushButton,
 )
 
+from . import hotkeys, i18n
 from .providers import AgentError
 
 # provider key -> (title, default base URL, default model)
@@ -51,9 +54,10 @@ def save_config(qs: QSettings, cfg: LLMConfig) -> None:
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, cfg: LLMConfig, parent=None) -> None:
+    def __init__(self, cfg: LLMConfig, keys: dict[str, str], language: str = "auto",
+                 parent=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Настройки модели")
+        self.setWindowTitle("Настройки")
         self.provider = QComboBox()
         for key, (title, _, _) in PROVIDERS.items():
             self.provider.addItem(title, key)
@@ -78,6 +82,25 @@ class SettingsDialog(QDialog):
         form.addRow("API-ключ", self.api_key)
         form.addRow(check)
         form.addRow(self.result_label)
+        self.lang_box = QComboBox()
+        for key, title in i18n.LANGUAGES.items():
+            self.lang_box.addItem(title, key)
+        self.lang_box.setCurrentIndex(max(0, self.lang_box.findData(language)))
+        form.addRow("Язык подсказок / Language", self.lang_box)
+        form.addRow(QLabel("<b>Горячие клавиши</b> — кликните в поле и нажмите сочетание"))
+        self.key_edits: dict[str, QKeySequenceEdit] = {}
+        for action, label in hotkeys.LABELS.items():
+            edit = QKeySequenceEdit(QKeySequence(keys[action]))
+            edit.setMaximumSequenceLength(1)
+            edit.setClearButtonEnabled(True)
+            self.key_edits[action] = edit
+            form.addRow(label, edit)
+        reset = QPushButton("Вернуть F9 / F8")
+        reset.clicked.connect(self._reset_keys)
+        form.addRow(reset)
+        self.keys_error = QLabel()
+        self.keys_error.setStyleSheet("color:#d33")
+        form.addRow(self.keys_error)
         form.addRow(buttons)
 
         self.provider.setCurrentIndex(max(0, self.provider.findData(cfg.provider)))
@@ -89,6 +112,25 @@ class SettingsDialog(QDialog):
         self.base_url.setText(url)
         self.base_url.setEnabled(bool(url))
         self.model.setText(model)
+
+    def language(self) -> str:
+        return str(self.lang_box.currentData())
+
+    def keys(self) -> dict[str, str]:
+        fmt = QKeySequence.SequenceFormat.PortableText
+        return {a: e.keySequence().toString(fmt) for a, e in self.key_edits.items()}
+
+    def _reset_keys(self) -> None:
+        for action, edit in self.key_edits.items():
+            edit.setKeySequence(QKeySequence(hotkeys.DEFAULTS[action]))
+
+    def accept(self) -> None:
+        try:
+            hotkeys.validate(self.keys())
+        except ValueError as e:
+            self.keys_error.setText(f"Горячие клавиши: {e}")
+            return
+        super().accept()
 
     def config(self) -> LLMConfig:
         return LLMConfig(self.provider.currentData(), self.base_url.text().strip(),

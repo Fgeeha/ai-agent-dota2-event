@@ -8,12 +8,15 @@ from pathlib import Path
 import pytest
 
 from carnival_agent import agent
+from carnival_agent.catalog import Catalog
+from carnival_agent.gsi import GameState
+from carnival_agent.i18n import tr
 from carnival_agent.providers import AgentError, AnthropicProvider, OpenAICompatProvider
 from carnival_agent.stats import Stats
 
-FIXTURE = Path(__file__).parent / "fixtures" / "item_winrates.json"
-HERO = "npc_dota_hero_venomancer"
-OFFERED = ["item_dc_trident", "item_dc_spell_prism"]
+FIX = Path(__file__).parent / "fixtures"
+ARC = "npc_dota_hero_arc_warden"
+CARDS = ["FLIGHTLESS TACHI", "FLUX CAPACITOR", "GUMMY VITAMIN"]
 
 
 class FakeServer:
@@ -48,13 +51,13 @@ class FakeServer:
         self.httpd.shutdown()
 
 
-def _stats():
-    return Stats(json.loads(FIXTURE.read_text(encoding="utf-8")))
+def _run(provider, state: GameState | None = None):
+    stats = Stats(json.loads((FIX / "item_winrates.json").read_text(encoding="utf-8")))
+    cat = Catalog(json.loads((FIX / "catalog.json").read_text(encoding="utf-8")))
+    return agent.run(provider, stats, cat, b"\xff\xd8jpeg", lambda: state or GameState())
 
 
-def _final_args():
-    return {"hero_id": HERO, "offered": OFFERED + ["item_fake"], "best": "item_dc_trident",
-            "reason": "Трезубец лучше."}
+SUBMIT = {"screen": "souvenir", "cards": CARDS, "hero": None}
 
 
 def _openai_reply(calls):
@@ -66,24 +69,21 @@ def _openai_reply(calls):
 
 def test_openai_compatible_agent_loop():
     srv = FakeServer([
-        _openai_reply([("get_current_hero", {})]),
-        _openai_reply([("rank_relics", {"hero_id": HERO, "offered": OFFERED})]),
-        _openai_reply([("submit_recommendation", _final_args())]),
+        _openai_reply([("get_game_state", {})]),
+        _openai_reply([("submit_screen", SUBMIT)]),
     ])
     try:
         provider = OpenAICompatProvider(srv.url + "/v1", "qwen3-vl:8b-instruct")
-        rec = agent.run(provider, _stats(), b"\xff\xd8jpeg", lambda: HERO)
+        rec = _run(provider, GameState(None, 900, ("item_desolator",)))
     finally:
         srv.close()
-    assert rec.hero_id == HERO and rec.best == "item_dc_trident"
-    assert rec.offered == OFFERED  # unknown ids dropped
-    assert [t.split("(")[0] for t in rec.trace] == [
-        "get_current_hero", "rank_relics", "submit_recommendation"]
+    assert [t.split("(")[0] for t in rec.trace] == ["get_game_state", "submit_screen"]
+    # Hero comes from the cards (GSI silent), build from the inventory (Desolator = attacks).
+    assert rec.advice.hero_id == ARC and tr(rec.advice.headline, "ru") == "Бери: Flightless Tachi"
     first, last = srv.requests[0], srv.requests[-1]
     assert first["messages"][1]["content"][1]["image_url"]["url"].startswith("data:image/jpeg")
-    tool_msgs = [m for m in last["messages"] if m["role"] == "tool"]
-    ranked = json.loads(tool_msgs[-1]["content"])
-    assert {r["id"] for r in ranked} == set(OFFERED)  # model got our numbers back
+    state = json.loads([m for m in last["messages"] if m["role"] == "tool"][0]["content"])
+    assert state == {"hero": None, "gold": 900, "inventory": ["Desolator"]}
 
 
 def test_openai_missing_model_is_readable():
@@ -91,7 +91,7 @@ def test_openai_missing_model_is_readable():
     try:
         provider = OpenAICompatProvider(srv.url + "/v1", "nope")
         with pytest.raises(AgentError, match="ollama pull nope"):
-            agent.run(provider, _stats(), b"x", lambda: None)
+            _run(provider)
     finally:
         srv.close()
 
@@ -105,16 +105,16 @@ def _anthropic_reply(i, name, args, stop="tool_use"):
 
 def test_anthropic_agent_loop():
     srv = FakeServer([
-        _anthropic_reply(1, "rank_relics", {"hero_id": HERO}),
-        _anthropic_reply(2, "submit_recommendation", _final_args()),
+        _anthropic_reply(1, "list_heroes", {}),
+        _anthropic_reply(2, "submit_screen", {**SUBMIT, "hero": "Arc Warden"}),
     ])
     try:
         provider = AnthropicProvider("claude-opus-5-5", "test-key")
         provider.client = provider.client.with_options(base_url=srv.url)
-        rec = agent.run(provider, _stats(), b"\xff\xd8jpeg", lambda: None)
+        rec = _run(provider)
     finally:
         srv.close()
-    assert rec.best == "item_dc_trident" and rec.reason == "Трезубец лучше."
+    assert rec.advice.hero_id == ARC and tr(rec.advice.headline, "ru") == "Бери: Flightless Tachi"
     second = srv.requests[1]
     assert second["fallbacks"] == "default" and second["output_config"] == {"effort": "low"}
     # Assistant turn replayed verbatim, then tool results in one user message.

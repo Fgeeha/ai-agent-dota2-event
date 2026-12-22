@@ -1,60 +1,53 @@
-"""The relic advisor agent: a screenshot in, a tool-using model, a recommendation out.
+"""The screen-reading agent: a screenshot in, a tool-using model, advice out.
 
-The model sees the game screen and decides which tools to call:
-  get_current_hero      -> hero reported by Dota GSI (or picked by the user)
-  list_heroes           -> heroes that have statistics
-  rank_relics           -> winrate ranking from midwaywiki stats (ground truth)
-  submit_recommendation -> final answer; ends the loop
-Numbers always come from our statistics, the model only reads the screen and explains.
+The model only reads the screen and calls tools:
+  get_game_state -> hero, gold and inventory from Dota GSI (hero may be null)
+  list_heroes    -> hero names, to identify the hero from the screen when GSI is silent
+  submit_screen  -> screen type + card names as printed; ends the loop
+The verdict itself is computed by `advisor` from the wiki catalog and winrates.
 """
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from . import advisor
+from .catalog import Catalog
+from .gsi import GameState
+from .i18n import tr
 from .providers import AgentError, AnthropicProvider, OpenAICompatProvider, Tool
-from .stats import Stats, hero_name, relic_name
+from .stats import Stats
 
-SYSTEM = """You are a coach for the Dota 2 event mode "Midway of Madness" (Dark Carnival).
-You get a screenshot of the player's game screen. Your job:
-1. Find out the player's hero: call get_current_hero; if it returns null, identify the hero
-   from the screenshot (portrait, abilities) using ids from list_heroes.
-2. Find relics/antiques the player is being offered to choose from right now (cards, reward
-   selection or shop slots). Match on-screen names or icons to the relic catalog ids.
-3. Call rank_relics with the hero and the offered relic ids (omit offered if no choice is on
-   screen) and base your advice on its numbers. Never invent statistics.
-4. Finish by calling submit_recommendation exactly once. The reason must be one or two short
-   sentences in Russian.
-Only use ids that exist in the catalog."""
-
-ID_LIST = {"type": "array", "items": {"type": "string"}}
+SYSTEM = """You read the player's screen in the Dota 2 event "Midway of Madness" (Dark Carnival).
+1. Call get_game_state to learn the player's hero (it may be null).
+2. Decide which screen is shown:
+   - "souvenir": free souvenir reward cards ("Выберите бесплатный сувенир" / "Choose a souvenir");
+   - "antique": choosing an antique;
+   - "shop": a shop selling items for gold;
+   - "none": nothing to choose right now.
+3. Copy every offered card or item name exactly as printed (names are in English,
+   e.g. "FLIGHTLESS TACHI"). Ignore descriptions and prices.
+4. If the hero is null, identify it from the screen (portrait, hero name, hero-specific ability
+   names on the cards) using list_heroes; otherwise leave hero empty.
+5. Call submit_screen exactly once. Do not write anything else."""
 
 TOOLS = [
-    Tool("get_current_hero", "Hero currently played, from the game integration. May be null.",
+    Tool("get_game_state", "Player hero, gold and inventory from the game. Hero may be null.",
          {"type": "object", "properties": {}}),
-    Tool("list_heroes", "All hero ids that have relic statistics.",
+    Tool("list_heroes", "English names of all heroes in the event.",
          {"type": "object", "properties": {}}),
-    Tool("rank_relics",
-         "Relics ranked by smoothed winrate for a hero. Pass offered to rank only those.",
+    Tool("submit_screen", "Final answer: what is on screen. Call once at the end.",
          {"type": "object",
-          "properties": {"hero_id": {"type": "string"}, "offered": ID_LIST},
-          "required": ["hero_id"]}),
-    Tool("submit_recommendation", "Final answer. Call once at the end.",
-         {"type": "object",
-          "properties": {"hero_id": {"type": ["string", "null"]},
-                         "offered": ID_LIST,
-                         "best": {"type": ["string", "null"]},
-                         "reason": {"type": "string"}},
-          "required": ["hero_id", "offered", "best", "reason"]}),
+          "properties": {"screen": {"type": "string", "enum": list(advisor.SCREENS)},
+                         "cards": {"type": "array", "items": {"type": "string"}},
+                         "hero": {"type": ["string", "null"]}},
+          "required": ["screen", "cards"]}),
 ]
 
 
 @dataclass
 class Recommendation:
-    hero_id: str | None = None
-    offered: list[str] = field(default_factory=list)
-    best: str | None = None
-    reason: str = ""
-    trace: list[str] = field(default_factory=list)  # tool calls, for the UI log
+    advice: advisor.Advice | None = None
+    trace: list[str] = field(default_factory=list)  # tool calls, for the log
 
 
 def make_provider(provider: str, base_url: str, model: str, api_key: str):
@@ -63,39 +56,32 @@ def make_provider(provider: str, base_url: str, model: str, api_key: str):
     return OpenAICompatProvider(base_url, model, api_key)
 
 
-def run(provider, stats: Stats, jpeg: bytes,
-        current_hero: Callable[[], str | None]) -> Recommendation:
-    heroes, relics = set(stats.hero_ids), set(stats.relic_ids)
+def run(provider, stats: Stats, catalog: Catalog, jpeg: bytes,
+        game_state: Callable[[], GameState], build: str | None = None) -> Recommendation:
+    """build: forced "phys"/"magic", or None to infer it from the inventory and stats."""
     rec = Recommendation()
 
     def dispatch(name: str, args: dict) -> tuple[object, bool]:
         rec.trace.append(f"{name}({', '.join(f'{k}={v}' for k, v in args.items())})")
-        if name == "get_current_hero":
-            return {"hero_id": current_hero()}, False
+        state = game_state()
+        if name == "get_game_state":
+            names = [catalog.entries[i].name for i in state.items if i in catalog.entries]
+            return {"hero": catalog.hero_names.get(state.hero or ""), "gold": state.gold,
+                    "inventory": names}, False
         if name == "list_heroes":
-            return [{"id": h, "name": hero_name(h)} for h in stats.hero_ids], False
-        if name == "rank_relics":
-            hero = args.get("hero_id")
-            if hero not in heroes:
-                return {"error": f"unknown hero_id {hero!r}, use list_heroes"}, False
-            offered = [r for r in args.get("offered") or [] if r in relics] or None
-            return [{"id": r.item_id, "name": r.name, "winrate": r.winrate,
-                     "smoothed": r.score, "games": r.games}
-                    for r in stats.rank(hero, offered)[:10]], False
-        if name == "submit_recommendation":
-            hero = args.get("hero_id")
-            rec.hero_id = hero if hero in heroes else None
-            rec.offered = [r for r in args.get("offered") or [] if r in relics]
-            rec.best = args.get("best") if args.get("best") in relics else None
-            rec.reason = str(args.get("reason") or "")
-            return {"ok": True}, True
+            return sorted(catalog.hero_names.values()), False
+        if name == "submit_screen":
+            screen = str(args.get("screen"))
+            screen = screen if screen in advisor.SCREENS else "none"
+            cards = [str(c) for c in args.get("cards") or []]
+            hero = state.hero or catalog.resolve_hero(args.get("hero"))
+            forced = build or (advisor.hero_build(stats, catalog, hero, state.items)
+                               if hero and state.items else None)
+            rec.advice = advisor.evaluate(screen, cards, hero, forced, stats, catalog, state.gold)
+            return {"headline": tr(rec.advice.headline, "en")}, True
         return {"error": f"unknown tool {name}"}, False
 
-    catalog = "\n".join(f"{r} = {relic_name(r)}" for r in stats.relic_ids)
-    text = f"Relic catalog (id = name):\n{catalog}\n\nAnalyse the screenshot and advise."
-    final_text = provider.run(SYSTEM, text, jpeg, TOOLS, dispatch)
-    if not rec.reason:  # weak local models sometimes answer in plain text instead
-        rec.reason = final_text.strip()
-    if not rec.reason and not rec.trace:
-        raise AgentError("Модель не ответила. Попробуйте другую модель в настройках.")
+    provider.run(SYSTEM, "Here is the current game screen.", jpeg, TOOLS, dispatch)
+    if rec.advice is None:
+        raise AgentError("Модель не распознала экран. Попробуйте ещё раз или другую модель.")
     return rec

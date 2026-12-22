@@ -2,7 +2,10 @@ import json
 import urllib.request
 from pathlib import Path
 
-from carnival_agent import gsi, stats
+import pytest
+from PySide6.QtCore import QSettings
+
+from carnival_agent import gsi, hotkeys, i18n, stats
 
 FIXTURE = Path(__file__).parent / "fixtures" / "item_winrates.json"
 LC = "npc_dota_hero_legion_commander"
@@ -53,13 +56,50 @@ def test_gsi_config_and_listener(tmp_path):
     cfg = gsi.install_config(dota)
     assert f"127.0.0.1:{gsi.PORT}" in cfg.read_text(encoding="utf-8")
 
-    seen: list[str] = []
+    seen: list[gsi.GameState] = []
     server = gsi.serve(seen.append)
     try:
-        body = json.dumps({"hero": {"name": LC}}).encode()
+        body = json.dumps({"hero": {"name": LC}, "player": {"gold": 1234},
+                           "items": {"slot0": {"name": "item_desolator"},
+                                     "slot1": {"name": "empty"},
+                                     "stash0": {"name": "item_bracer"}}}).encode()
         for _ in range(2):  # duplicate updates must not re-fire
             req = urllib.request.Request(f"http://127.0.0.1:{gsi.PORT}/", data=body)
             urllib.request.urlopen(req, timeout=5).close()
     finally:
         server.shutdown()
-    assert seen == [LC]
+    assert seen == [gsi.GameState(LC, 1234, ("item_desolator",))]
+
+
+def test_hotkeys_conversion_and_validation(tmp_path):
+    assert hotkeys.to_pynput("F9") == "<f9>"
+    assert hotkeys.to_pynput("Ctrl+Shift+F12") == "<ctrl>+<shift>+<f12>"
+    assert hotkeys.to_pynput("Alt+Q") == "<alt>+q"
+    assert hotkeys.to_pynput("PgDown") == "<page_down>"
+    for bad in ("", "Ctrl+", "Ctrl++", "Hyper+F1", "F21"):
+        with pytest.raises(ValueError):
+            hotkeys.to_pynput(bad)
+    with pytest.raises(ValueError, match="одинаковые"):
+        hotkeys.validate({"scan": "F7", "mode": "F7"})
+
+    qs = QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat)
+    assert hotkeys.load(qs) == hotkeys.DEFAULTS
+    hotkeys.save(qs, {"scan": "Ctrl+F1", "mode": "F2"})
+    assert hotkeys.load(qs) == {"scan": "Ctrl+F1", "mode": "F2"}
+    qs.setValue("hotkeys/mode", "Ctrl+F1")  # clash -> defaults rather than broken hotkeys
+    assert hotkeys.load(qs) == hotkeys.DEFAULTS
+
+
+def test_language_follows_dota(tmp_path):
+    dota = tmp_path / "steamapps" / "common" / "dota 2 beta"
+    dota.mkdir(parents=True)
+    (tmp_path / "steamapps" / "appmanifest_570.acf").write_text(
+        '"AppState"\n{\n\t"UserConfig"\n\t{\n\t\t"language"\t\t"russian"\n\t}\n}\n',
+        encoding="utf-8")
+    assert gsi.dota_language(dota) == "russian"
+    assert i18n.resolve("auto", "russian") == "ru"
+    assert i18n.resolve("auto", "english", "ru_RU") == "en"  # Dota wins over the OS locale
+    assert i18n.resolve("auto", None, "ru_RU") == "ru"
+    assert i18n.resolve("en", "russian") == "en"  # explicit choice wins over everything
+    for key in i18n.STRINGS["ru"]:  # every text exists in both languages
+        assert key in i18n.STRINGS["en"]

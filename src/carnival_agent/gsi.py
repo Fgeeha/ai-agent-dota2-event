@@ -1,7 +1,7 @@
 """Dota 2 Game State Integration: config installer and local listener.
 
 GSI is Valve's official feed of game state over HTTP; it needs the Steam
-launch option `-gamestateintegration` and gives us the current hero.
+launch option `-gamestateintegration` and gives us the hero, gold and inventory.
 """
 
 import json
@@ -10,6 +10,7 @@ import re
 import sys
 import threading
 from collections.abc import Callable
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -31,6 +32,7 @@ CFG_BODY = f'''"Carnival Agent"
     "map"      "1"
     "player"   "1"
     "hero"     "1"
+    "items"    "1"
   }}
 }}
 '''
@@ -63,6 +65,29 @@ def find_dota(libraries: list[Path]) -> Path | None:
     return None
 
 
+def dota_language(dota: Path | None) -> str | None:
+    """Steam language name ("russian", "english", ...) Dota runs in, if it can be found.
+
+    Dota's own choice lives in its app manifest; without one Dota follows the Steam client.
+    """
+    if dota:
+        manifest = dota.parent.parent / "appmanifest_570.acf"
+        if manifest.exists():
+            text = manifest.read_text(encoding="utf-8", errors="ignore")
+            m = re.search(r'"language"\s+"([^"]+)"', text)
+            if m:
+                return m.group(1)
+    if sys.platform == "win32":
+        import winreg
+
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as key:
+                return str(winreg.QueryValueEx(key, "Language")[0]) or None
+        except OSError:
+            pass
+    return None
+
+
 def install_config(dota: Path) -> Path:
     """Write our GSI config into the Dota folder (idempotent)."""
     target = dota / "game" / "dota" / "cfg" / "gamestate_integration" / CFG_NAME
@@ -72,26 +97,42 @@ def install_config(dota: Path) -> Path:
     return target
 
 
+@dataclass(frozen=True)
+class GameState:
+    hero: str | None = None
+    gold: int | None = None
+    items: tuple[str, ...] = ()  # item ids in inventory slots
+
+
 def hero_from_state(state: dict) -> str | None:
     name = (state.get("hero") or {}).get("name")
     return name if isinstance(name, str) and name.startswith("npc_dota_hero_") else None
 
 
-def serve(on_hero: Callable[[str], None]) -> ThreadingHTTPServer:
-    """Start a localhost listener in a daemon thread; calls on_hero when the hero changes."""
-    last: list[str | None] = [None]
+def parse_state(state: dict) -> GameState:
+    gold = (state.get("player") or {}).get("gold")
+    slots = state.get("items") or {}
+    items = tuple(v["name"] for k, v in sorted(slots.items())
+                  if k.startswith("slot") and isinstance(v, dict)
+                  and str(v.get("name", "empty")).startswith("item_"))
+    return GameState(hero_from_state(state), gold if isinstance(gold, int) else None, items)
+
+
+def serve(on_state: Callable[[GameState], None]) -> ThreadingHTTPServer:
+    """Start a localhost listener in a daemon thread; calls on_state when the state changes."""
+    last: list[GameState | None] = [None]
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
             length = int(self.headers.get("Content-Length") or 0)
             if 0 < length <= MAX_BODY:
                 try:
-                    hero = hero_from_state(json.loads(self.rfile.read(length)))
-                except ValueError:
-                    hero = None
-                if hero and hero != last[0]:
-                    last[0] = hero
-                    on_hero(hero)
+                    state = parse_state(json.loads(self.rfile.read(length)))
+                except (ValueError, AttributeError):
+                    state = None
+                if state and state.hero and state != last[0]:
+                    last[0] = state
+                    on_state(state)
             self.send_response(200)
             self.end_headers()
 
