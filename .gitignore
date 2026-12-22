@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+build/
+dist/
+*.spec
+.playwright-mcp/
+.pytest_cache/
+.ruff_cache/
+.env
+.claude/
+.coverage

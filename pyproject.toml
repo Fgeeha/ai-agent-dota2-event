@@ -1,0 +1,34 @@
+[project]
+name = "carnival-agent"
+version = "0.1.0"
+description = "Помощник для ивента Dota 2 Dark Carnival: подсказки по реликвиям в оверлее"
+authors = [
+    { name = "nkolesnikov", email = "33605615+Fgeeha@users.noreply.github.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "anthropic>=2.24.0",
+    "pydantic>=2.14.4",
+    "pynput>=1.8.2",
+    "pyside6>=6.12.1",
+]
+
+[project.scripts]
+carnival-agent = "carnival_agent:main"
+
+[build-system]
+requires = ["uv_build>=0.12.1,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pyinstaller>=6.22.3",
+    "pytest>=9.2.0",
+    "ruff>=0.17.8",
+]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
