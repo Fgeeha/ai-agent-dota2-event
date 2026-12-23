@@ -51,9 +51,10 @@ Data flows through these modules in `src/carnival_agent/`:
   - It finds the Dota install via the Windows registry and `libraryfolders.vdf`, then writes a cfg into `game/dota/cfg/gamestate_integration/`.
   - It listens on `127.0.0.1:53071` and fires `GameState(hero, gold, items)` only when that state changes.
   - The user must add the `-gamestateintegration` launch option. Without GSI, the hero is taken from the screen or picked manually.
-- **`agent.py`** holds the prompt and 3 tools: `get_game_state`, `list_heroes` and `submit_screen(screen, cards, builds, offers, hero)` (`builds` and `offers` are for the shop).
+- **`agent.py`** holds the prompt and 2 tools: `list_heroes` and `submit_screen(screen, cards, builds, offers, hero)` (`builds` and `offers` are for the shop).
+  - Keep the answer short: printing it is most of the latency on local models. The hero goes in the first message instead of a tool call, and `offers` are strings `"NAME [OLD PRICE] PRICE"`, in screen order, parsed by `_offer()`.
   - The model only transcribes what is on screen; `submit_screen` hands it to `advisor.evaluate`.
-  - The catalog is deliberately kept out of the prompt, so local models stay fast (warm `qwen3-vl:4b-instruct`: 1-2 s for cards, about 4 s for a shop).
+  - The catalog is deliberately kept out of the prompt, so local models stay fast (warm `qwen3-vl:4b-instruct`: about 1 s for cards, about 2 s for a shop).
 - **`providers.py`** runs the same agent loop (at most `MAX_STEPS=6`) over two wire formats:
   - `OpenAICompatProvider` uses plain urllib with `/v1/chat/completions`, a base64 `image_url` and `tools`. This covers Ollama, LM Studio, llama.cpp and vLLM.
   - `AnthropicProvider` uses `client.beta.messages.create` with `server-side-fallback-2026-07-01`. It passes the assistant content back verbatim and puts all tool_results in one user message.

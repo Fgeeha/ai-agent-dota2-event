@@ -18,6 +18,8 @@ import anthropic
 logger = logging.getLogger(__name__)
 
 MAX_STEPS = 6
+MAX_ANSWER = 700  # tokens; the longest shop takes about 300
+MAX_THINKING = 8000  # the same for models that reason before answering
 LOCAL_TIMEOUT = 300  # first request loads the model into VRAM, can be slow
 
 # (tool name, arguments) -> (json-serialisable result, loop finished?)
@@ -26,6 +28,10 @@ Dispatch = Callable[[str, dict], tuple[object, bool]]
 
 class AgentError(Exception):
     """Human-readable failure (shown in the UI as is)."""
+
+
+class BadRequest(AgentError):
+    """The server rejected the request itself, e.g. a parameter it does not support."""
 
 
 @dataclass(frozen=True)
@@ -62,7 +68,8 @@ class OpenAICompatProvider:
             if e.code == 404:
                 raise AgentError(f"Модель «{self.model}» не найдена. Для Ollama: "
                                  f"ollama pull {self.model}") from e
-            raise AgentError(f"Сервер модели ответил {e.code}: {detail}") from e
+            error = BadRequest if e.code in (400, 422) else AgentError
+            raise error(f"Сервер модели ответил {e.code}: {detail}") from e
         except (urllib.error.URLError, TimeoutError) as e:
             raise AgentError(f"Нет связи с {self.base_url} ({e}). Запущен ли Ollama?") from e
 
@@ -81,12 +88,30 @@ class OpenAICompatProvider:
         specs = [{"type": "function", "function": {"name": t.name, "description": t.description,
                                                    "parameters": t.schema}} for t in tools]
         text_out = ""
+        retried, limit = False, MAX_ANSWER
+        penalty = {"frequency_penalty": 0.3}
         for _ in range(MAX_STEPS):
-            resp = self._request("/chat/completions", {
-                "model": self.model, "messages": messages, "tools": specs,
-                "temperature": 0.2, "stream": False,
-            })
-            msg = resp["choices"][0]["message"]
+            # Small models sometimes repeat one list item forever. The penalty prevents most of
+            # that; the limit turns the rest into a short failure, which is worth another try.
+            body = {"model": self.model, "messages": messages, "tools": specs,
+                    "temperature": 0.2, "max_tokens": limit, "stream": False}
+            try:
+                resp = self._request("/chat/completions", body | penalty)
+            except BadRequest:
+                if not penalty:
+                    raise
+                penalty = {}  # some cloud models reject it
+                resp = self._request("/chat/completions", body)
+            choice = resp["choices"][0]
+            msg = choice["message"]
+            if choice.get("finish_reason") == "length":
+                if retried:
+                    return text_out  # half an answer must not be taken for an empty screen
+                retried = True
+                if (msg.get("reasoning") or msg.get("reasoning_content")
+                        or "<think>" in (msg.get("content") or "")):
+                    limit = MAX_THINKING  # it was still thinking, not looping
+                continue
             messages.append(msg)
             text_out = msg.get("content") or text_out
             calls = msg.get("tool_calls") or []
